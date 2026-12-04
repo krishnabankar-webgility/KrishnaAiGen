@@ -12,7 +12,10 @@
 #>
 param(
   [ValidateSet('local', 'vm')] [string]$Runner = 'local',
-  [int]$EveryMinutes = 5
+  [int]$EveryMinutes = 5,
+  # Opt-in: let the task wake a sleeping PC to run a cycle (needs wake timers; Windows allows them only on AC power by default).
+  # Off by default: it wakes the laptop every cycle, which costs battery and heat. See setup-slack-auto-reply.md "Sleep".
+  [switch]$WakeToRun
 )
 $script = Join-Path $PSScriptRoot 'Invoke-SlackAutoReply.ps1'
 $pwsh   = (Get-Command pwsh -ErrorAction Stop).Source
@@ -24,6 +27,7 @@ $trigger   = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -Repeti
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 $settings  = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 45) `
                -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+if ($WakeToRun) { $settings.WakeToRun = $true }
 
 Register-ScheduledTask -TaskName 'Slack Auto-Reply' -Action $action -Trigger $trigger -Principal $principal -Settings $settings `
   -Description 'Slack DM auto-reply on Krishna''s behalf (KrishnaAiGen slack-auto-reply skill)' -Force | Out-Null

@@ -586,10 +586,15 @@ if ($JiraTicketId -and $env:JIRA_EMAIL -and $env:JIRA_API_TOKEN) {
         $jiraBase64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($env:JIRA_EMAIL):$($env:JIRA_API_TOKEN)"))
         $jiraHeaders = @{ Authorization = "Basic $jiraBase64"; "Content-Type" = "application/json" }
 
-        # Transition to RFT (251 = "Ready For Testing")
-        $rftBody = @{ transition = @{ id = "251" } } | ConvertTo-Json
-        Invoke-RestMethod -Uri "$($env:JIRA_BASE_URL)/rest/api/3/issue/$JiraTicketId/transitions" -Method Post -Headers $jiraHeaders -Body $rftBody -TimeoutSec 30
-        Write-Step "Step 7.5" "DONE" "Transitioned $JiraTicketId to RFT"
+        # Transition to RFT (251 = "Ready For Testing"), but never move a ticket QA already has In Test (re-ship during testing)
+        $curStatus = (Invoke-RestMethod -Uri "$($env:JIRA_BASE_URL)/rest/api/3/issue/$JiraTicketId?fields=status" -Headers $jiraHeaders -Method Get -TimeoutSec 30).fields.status.name
+        if ($curStatus -eq "In Test") {
+            Write-Step "Step 7.5" "DONE" "$JiraTicketId is already In Test - status left as it is"
+        } else {
+            $rftBody = @{ transition = @{ id = "251" } } | ConvertTo-Json
+            Invoke-RestMethod -Uri "$($env:JIRA_BASE_URL)/rest/api/3/issue/$JiraTicketId/transitions" -Method Post -Headers $jiraHeaders -Body $rftBody -TimeoutSec 30
+            Write-Step "Step 7.5" "DONE" "Transitioned $JiraTicketId to RFT"
+        }
 
         # Assign to QA person
         if ($QaAssignee) {

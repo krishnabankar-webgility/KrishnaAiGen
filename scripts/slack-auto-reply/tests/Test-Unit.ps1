@@ -136,6 +136,35 @@ Check ((Get-WebPushBranch '🤖 KrishnaAiGen web job · fixing done · Web job p
 Check ((Get-WebPushBranch 'Web job pushed - branch `feature/UD-1_x`') -eq 'feature/UD-1_x') 'web push note: slash and backticks'
 Check ((Get-WebPushBranch 'Web job pushed branch: develop') -eq '' -and (Get-WebPushBranch 'Web job pushed branch: master') -eq '' -and (Get-WebPushBranch 'branch: main, Web job pushed') -eq '') 'web push note: master, develop and main are never accepted'
 Check ((Get-WebPushBranch 'Web job accepted') -eq '' -and (Get-WebPushBranch 'please fix KrishnaAiGen on branch: UD-5_Krishna') -eq '') 'web push note: only a "Web job pushed" note names a branch'
+# Prompt 16 (file): an assistant message is recognised by its label line, with or without the old ref marker; Krishna's own text is not
+$lab = "🤖 *KrishnaAiGen* · Krishna's AI assistant · auto-reply"
+Check (("$lab`nHi Sam, Krishna is on a call. He'll get back to you himself.") -match $MarkerRx) 'label-only assistant message is recognised'
+Check ((":robot_face: *KrishnaAiGen* · Krishna's AI assistant · auto-reply`nHi") -match $MarkerRx) 'label as :robot_face: text is recognised'
+Check (("$lab`nHi`n_ref AR-DTESTALICE1-1793170000.123456_") -match $MarkerRx) 'an old message with the ref marker is still recognised'
+Check (-not ("Sure, I will check it and revert" -match $MarkerRx)) "Krishna's own text is not taken for the assistant"
+Check ((("$lab`nHi") -replace $MarkerRx, '').Trim() -eq 'Hi') 'the label is stripped completely when quoting'
+# Keep-awake decision (Prompt 15 of the file): which readings hold the PC awake, and the battery limit. Nothing is held in -Probe mode.
+$ka = Join-Path (Split-Path -Parent $PSScriptRoot) 'KeepAwake.ps1'
+$kaErrs = $null; $kaT = $null; [void][Management.Automation.Language.Parser]::ParseFile($ka, [ref]$kaT, [ref]$kaErrs)
+Check ($kaErrs.Count -eq 0) 'KeepAwake.ps1 parses'
+$kaStore = Join-Path ([IO.Path]::GetTempPath()) 'slack-ar-unit-ka'; New-Item -ItemType Directory -Force $kaStore | Out-Null
+function KaProbe($fake) { $env:SLACK_AR_KA_FAKE = $fake; try { (pwsh -NoProfile -File $ka -Probe -Store $kaStore | Select-Object -Last 1) | ConvertFrom-Json } finally { Remove-Item Env:SLACK_AR_KA_FAKE } }
+$k = KaProbe '{"jobs":0,"convos":0,"runner":false,"claude_active":false,"onbattery":false,"pct":80}'
+Check ($k.hold -eq $false -and @($k.reasons).Count -eq 0) 'keep-awake: nothing in progress -> not held, normal sleep rules apply'
+$k = KaProbe '{"jobs":2,"convos":0,"runner":false,"claude_active":false,"onbattery":false,"pct":80}'
+Check ($k.hold -eq $true -and ($k.reasons -join ' ') -match 'job') 'keep-awake: a running job holds the PC awake'
+$k = KaProbe '{"jobs":0,"convos":1,"runner":false,"claude_active":false,"onbattery":false,"pct":80}'
+Check ($k.hold -eq $true -and ($k.reasons -join ' ') -match 'conversation') 'keep-awake: a live DM conversation holds it'
+$k = KaProbe '{"jobs":0,"convos":0,"runner":true,"claude_active":false,"onbattery":false,"pct":80}'
+Check ($k.hold -eq $true -and ($k.reasons -join ' ') -match 'cycle') 'keep-awake: a cycle in progress holds it'
+$k = KaProbe '{"jobs":0,"convos":0,"runner":false,"claude_active":true,"onbattery":false,"pct":80}'
+Check ($k.hold -eq $true -and ($k.reasons -join ' ') -match 'Claude') 'keep-awake: a working Claude session holds it'
+$k = KaProbe '{"jobs":1,"convos":0,"runner":false,"claude_active":true,"onbattery":true,"pct":15}'
+Check ($k.hold -eq $false -and $k.blocked_by -match 'battery') 'keep-awake: on battery below 20% it lets the PC sleep even with work'
+$k = KaProbe '{"jobs":1,"convos":0,"runner":false,"claude_active":false,"onbattery":true,"pct":60}'
+Check ($k.hold -eq $true) 'keep-awake: on battery with enough charge it still holds'
+Remove-Item $kaStore -Recurse -Force -ErrorAction SilentlyContinue
+
 Write-Host ("unit tests: {0} passed, {1} failed" -f $script:pass, $script:fail)
 if ($script:fail) { exit 1 }
 

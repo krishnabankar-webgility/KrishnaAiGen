@@ -78,7 +78,9 @@ writing a separate "lessons learned" doc elsewhere.
 - One **general PR comment**: overall verdict + counts summary + any cross-cutting/scope notes
   (e.g. an unrelated change bundled in via a merge mix-up) that don't belong on one specific line.
 - One **inline comment per specific finding** (`path` + `to` line), not one giant comment.
-- **Comments only — no approve/request-changes** — unless Krishna explicitly asks for that too.
+- **Approve only when clean (Krishna, 2026-12-02, Prompt 42):** when reviewing someone else's PR, if after the review nothing is pending (no critical finding, no unresolved
+  suggestion, no missed item, no bug), I am allowed to **approve** the PR (Bitbucket approve) along with the comments/summary. Any pending item = comments only, no
+  approve and no request-changes, unless Krishna explicitly asks for that.
 
 ## Specific instructions Krishna has given on past reviews — now standing defaults
 
@@ -87,7 +89,7 @@ These started as one-off asks and are now just how this works, so they don't nee
 - Terse output: file+line, 1-3 sentences (see Output format above).
 - Check existing patterns before flagging (step 3).
 - Classify Suggestion vs Critical, most severe first.
-- Report in chat first; post only when asked, comments only, not approve/request-changes.
+- Report in chat first; post only when asked. Comments only, except **approve is allowed when the review leaves nothing pending** (see Posting rules above).
 - Add the overview comment with counts (this prompt's addition — fold future format tweaks in here
   the same way).
 
@@ -107,6 +109,17 @@ These started as one-off asks and are now just how this works, so they don't nee
 - For a high-risk fix: test the impacted area myself (real code path, harness against UnifyDB / QBD sandbox) before reporting; record fixed/skipped + why in the ticket's Implementation plan md. Leave the fix uncommitted unless Krishna asks for commit/push.
 - Reviewing **someone else's** PR keeps the format above: each finding as its own inline comment plus one consolidated summary comment.
 - **Convention suggestions feed the coding rules (UD-33880 P12, 2026-11-18).** Style/convention notes are still not fixed one by one at review time. Instead, check each against the "WD house coding conventions" table in `dev-customization-expertise`: if it is already a row, the miss is a writing-time miss, so run `lint-conventions.py` on the whole branch and fix every hit on our added lines in one pass. If it is new and a reviewer has raised it before (search old PR comments), add a row, and a lint pattern if it is mechanical. The table was built by mining 285 PRs; re-mine when reviewers' asks drift.
+
+## What "review the comments over my PR" means (Krishna, UD-33880, 2026-11-25)
+
+When Krishna says "read the PR review comments (the latest one)" or "review comments over my PR", he means this whole flow, not a plain read-out:
+1. Fetch the PR comments and take the newest review(s) with no reply yet (check the thread parents, not only the dates).
+2. Verify each finding and open question against the actual code, the agreed design and develop, and against **who is affected**: the one check that matters is whether it is a bug or a critical issue that reaches **production outside the customization node workflow**.
+3. If there is none, **ignore the rest** (suggestions, conventions, tests, refactors, node-only edge cases): no code change, no commit. If one is real, flag it in chat and hold it until he confirms.
+4. **Reply on the PR as a threaded reply for each finding** (parent = the review comment), and one for the open questions, each saying what it is: intended, not an issue (with the evidence), or noted. Do not bundle them into one reply.
+5. Report back in chat what was replied and whether anything critical was found. Record the outcome in the ticket's plan md / wd-context.
+The only exception is the case where a QA bug is raised and a new build is due: then valid suggestions are handled too (see the 2026-11-24 rule in `own-pr-review-fix-only-critical`).
+Bitbucket gotcha: it throttles comment posts (about one every few minutes after the first two); post one at a time with a back-off, never probe with a throwaway comment (a test comment has to be deleted afterwards).
 
 ## Verifying that a teammate's PR carries our work (PR #10497 vs #10485, 2026-11-06)
 
@@ -145,3 +158,32 @@ Findings worth reusing:
   test on a profile with no node.
 - **The PR moves while you review.** Re-fetch the source branch before posting inline comments, then confirm the anchors against the commit
   Bitbucket reports as `src_rev` (`git show <src_rev>:<path> | sed -n <line>p`), and diff the old tip against the new one so the verdict is not stale.
+
+
+## "Analyse the review comments on my PR" - the standing workflow (Krishna, 2026-11-24, UD-33792 #10500)
+
+When Krishna gives a PR link and asks to check/analyse its review comments, do all of this without being told again. It is the same flow every time.
+
+1. **Pull everything, newest first.** All comments (paginated), with parent ids, and the PR's commits. Note which of my own replies already exist and which review comments have none. Automated `[wd-auto-review]` re-reviews supersede each other but each stays a separate comment; the newest one is the one to answer, and older unanswered ones get one short "superseded, answers per finding" reply.
+2. **Re-verify each finding against the code at the PR's current tip** (worktree or git refs, never the session's branch) and against the **agreed design** (ticket Prompts, plan md, wd-context). Also check what is new since my last review (the commits after it): new code can introduce new misses, and a re-review often finds them.
+3. **Classify:**
+   - **Critical:** wrong behaviour, data integrity, mis-posting, or a gap against the agreed design.
+   - **Real but not for the customer:** e.g. only with a setting the customer doesn't use. This is a decision for Krishna, not a fix.
+   - **Convention / suggestion / intended by design / already ignored before.**
+4. **Do not handle any critical or decision item until Krishna reviews and confirms.** Flag it in chat first with what it is, who is affected, and the cheap fix. Hold the PR reply for that one.
+5. **If nothing is critical, fix nothing.** Reply to everything else as a **threaded reply per finding** (parent = the review comment). If the same point was ignored before and comes back, reply once with the earlier reasoning. Keep real suggestions, flags and findings in the ticket's plan md / memory for the next build: if QA later raises a bug and a new build is needed, consider them then.
+6. **Reply style:** one reply per finding, prefixed with its finding number, 2-4 sentences, plain; say plainly when a finding is right but parked. Don't claim anything was run that wasn't. Post as Krishna with the Bitbucket Bearer token (`BITBUCKET_PASSWORD`); keep a local posted-tags file so a re-run can't double-post.
+7. **Run `lint-conventions.py` on the branch diff** (`git diff origin/develop -U0 -- "*.cs" "*.vb"`). Every hit is either fixed in the next build or answered. When a reviewer flags something the lint missed, add the pattern to the lint in the same turn (2026-11-24: raw `ToStr(x).Trim() == y` was missed and is now a rule).
+8. **A PR description that no longer matches the commits** (more tickets than the title) is a fair finding every time: offer to rewrite it, and don't edit the description without his yes.
+9. Record the outcome (fixed / parked / answered) in the ticket's plan md and the findings kept for later in memory.
+10. **Suggestions policy (Krishna, 2026-11-24, Prompt 41).** With no critical item, ignore suggestions. When he asks me to handle criticals, also take the
+    suggestions that are **valid and better** than what I implemented. If my code is better, or is already as per the existing or planned
+    design, don't take the suggestion; reply on the PR that it is a false suggestion for this design/use case, with the reason. In a local
+    interactive session flag criticals in chat and wait; in an unattended/remote run (ship-to-qa pre-flight, bug-fix agent) handle criticals directly.
+
+### Added 2026-11-25 (UD-33792 #10500, second round)
+- The `[wd-auto-review]` bot posts a new top-level re-review after every push, merge or reply, so reviews cross with my replies. Compare each new review with the thread before answering: it may accept an earlier answer, drop a finding and later reinstate it. A finding that is reinstated stays open until it is answered or fixed.
+- "Test presence" turns from WARN into FAIL once the PR leaves draft. The answer stays the same (no test code on customization tickets, verification list instead); say that once and offer the follow-up.
+- A merge of develop that changes none of the PR's files needs no code re-verification: confirm with `git diff --stat <last reviewed tip> origin/<branch> -- <our files>`.
+- Hold the reply to any finding that is waiting on Krishna's decision, and say which ones are held.
+

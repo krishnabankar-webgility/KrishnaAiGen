@@ -95,6 +95,12 @@ Invoke-Sqlcmd -ServerInstance 'WGIN-NTB-276\SQLEXPRESS' -Database '<db_name>' -Q
 
 For wide result sets, use `Format-List` instead of `Format-Table`.
 
+**Named columns only, never `SELECT *` (Krishna, 2026-11-24, UD-34007).** Customer DB tables hold secrets
+(e.g. `Settings_Profiles`: `ShopifyAccessToken`, `StorePassword`, `OAuthAccessToken`, keys and tokens). A
+`SELECT TOP 10 * FROM Settings_Profiles` printed live Shopify tokens into the transcript. Select only the columns
+you need (e.g. `IDProfiles, StoreName, StoreTypeID`). If you don't know the column names, read them first from
+`INFORMATION_SCHEMA.COLUMNS`, then query by name.
+
 ## §5 Constraints
 
 - **Never** write credentials into repo files.
@@ -106,6 +112,15 @@ For wide result sets, use `Format-List` instead of `Format-Table`.
   the ambiguity check above. Every other database on this instance (restored customer DBs,
   anything else) is **read-only** — queries and restores are fine, `INSERT`/`UPDATE`/`DELETE`/DDL
   are not, unless the user explicitly says to write to that specific one.
+- **Customer DB standing exceptions (Krishna, 2026-11-24, UD-34007):** customer data stays read-only, but two
+  things are allowed without asking:
+  1. Re-downloading an order to test it, but only when the ticket branch carries the local
+     `AuthenticationController.cs` change, which keeps the download off the customer's usage-count limit.
+  2. To post to QBD when the customer hasn't shared a company file, pointing the profile under test at the local
+     sandbox file: `UPDATE Settings_QuickBooks SET QBCompanyFileName='C:\Users\Public\Documents\Intuit\QuickBooks\Company Files\SellFromHome.qbw' WHERE IDProfiles=<profile under test>`.
+  Still prefer reproducing on `UnifyDB`: copy the order's data across, reuse a matching order, or create one on
+  `mewebg`/`qastudio` and download it. Pick whichever is lowest-impact, least effort and most accurate. Never run a
+  post-to-store operation from a customer DB.
 
 ## §6 Troubleshooting (only consult on errors)
 

@@ -18,7 +18,7 @@ if ($joined -match 'technical-analysis step') {   # the code-reading analysis st
   elseif ($joined -match 'ANALYSISBAD') { $r.body = 'See password hunter2 in the config.' }
   @{ is_error = $false; result = ($r | ConvertTo-Json -Compress); session_id = 'stub' } | ConvertTo-Json -Compress; return
 }
-if ($joined -match 'slack-auto-reply job: (FIX|ANALYSIS|SHIP)') {   # a Run-ArJob.ps1 session: report stages with the status helper like the real one does
+if ($joined -match 'slack-auto-reply job: (FIX|ANALYSIS|SHIP|REVIEW|WDCTX)') {   # a Run-ArJob.ps1 session: report stages with the status helper like the real one does
   $kind = $Matches[1]
   $m = [regex]::Match($joined, '-File "([^"]+Write-JobStatus\.ps1)" -JobDir "([^"]+)"'); $ss = $m.Groups[1].Value; $jd = $m.Groups[2].Value
   $reqText = Get-Content (Join-Path $jd 'request.json') -Raw
@@ -28,6 +28,12 @@ if ($joined -match 'slack-auto-reply job: (FIX|ANALYSIS|SHIP)') {   # a Run-ArJo
     Start-Sleep 1
     & $ss -JobDir $jd -Stage fixed_and_tested -Next 'ship-to-qa' -Note 'Built and tested on the PC.' -Refs 'branch UD-777_Krishna' | Out-Null
     & $ss -JobDir $jd -Stage shipped -Next 'QA to test the build' -Note 'Build shared.' -Refs 'build 4321' | Out-Null
+  }
+  elseif ($kind -eq 'REVIEW') {
+    & $ss -JobDir $jd -Stage analysis_done -Next 'none' -Note 'Review posted on the PR (stub).' -Reply 'Review is on the PR: 1 major, 2 minor.' -Refs 'PR stub' | Out-Null
+  }
+  elseif ($kind -eq 'WDCTX') {
+    & $ss -JobDir $jd -Stage analysis_done -Next 'none' -Note 'Answered from the record (stub).' -Reply 'Intended as per the plan; the answer is in the vault.' -Refs 'Q stub' | Out-Null
   }
   elseif ($kind -eq 'FIX') {
     & $ss -JobDir $jd -Stage analysis_done -Next fixing -Note 'Root cause found in the stub.' | Out-Null
@@ -49,6 +55,7 @@ if ($text -match 'TAGCHECK') {
   if ($ev.second_pass) { $names = (@($ev.slack_facts | ForEach-Object { $_.text }) -join ' '); $d.type = 'ANSWER'; $d.body = $(if ($names -match '@Tanay Test') { 'Yes, Tanay is tagged in that post.' } else { 'I could not confirm it.' }); $d.asked = 'was Tanay tagged' }
   else { $d.type = 'AWAY_ONLY'; $d.needs_slack_check = $true; $d.slack_terms = @('uptake', 'ticket'); $d.asked = 'was Tanay tagged' }
 }
+if ($text -match 'NEEDSME') { $d.type = 'NEEDS_KRISHNA'; $d.asked = 'asked him to restore a backup (stub)' }
 if ($text -match 'GREETME') { $d.type = 'GREETING'; $d.greeting = "GM $first,"; $d.body = ''; $d.asked = 'a greeting' }
 if ($text -match 'ANALYSE') {
   $d.type = 'CONDITIONAL'; $d.body = 'I am not sure; Krishna will confirm.'; $d.needs_analysis = $true; $d.analysis_question = 'how does posting read the node'

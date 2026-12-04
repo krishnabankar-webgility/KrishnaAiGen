@@ -14,6 +14,7 @@ import sys
 RULES = [
     ("IsNullOrBlank", r"\b[Ss]tring\.IsNullOr(Empty|WhiteSpace)\(|(==|!=|<>)\s*\"\"|\s=\s\"\"\s*(Then|AndAlso|OrElse)"),
     ("ToEqual", r"\b[Ss]tring\.Equals\(|\.Equals\(\"|StringComparison\.OrdinalIgnoreCase\)|\.ToUpper\(\)\s*==|\.ToLower\(\)\s*=="),
+    ("ToEqual (raw ==)", r"ToStr\([^()]*\)(\.Trim\(\))?\s*(==|!=)\s*[A-Za-z_\"]"),
     ("ToStr/ToInt", r"Convert\.To(Int16|Int32|Int64|Decimal|Double|Boolean)\(|\b(int|long|decimal|double|Integer|Long|Decimal)\.Parse\("),
     ("ToStr (.ToString)", r"\.ToString\(\)"),
     ("DAL via factory", r"new \w+DAL\(\)"),

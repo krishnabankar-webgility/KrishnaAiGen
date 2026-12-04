@@ -40,6 +40,7 @@ function RunRunner([string[]]$a = @(), [switch]$NoUserToken) {
   $env:SLACK_AR_STORE = $store; $env:SLACK_API_BASE = "http://127.0.0.1:$port"; $env:SLACK_BOT_TOKEN = 'xoxb-test'
   $env:JIRA_EMAIL = 'fixture@example.com'; $env:JIRA_API_TOKEN = 'fixture'; $env:JIRA_BASE_URL = "http://127.0.0.1:$port"
   $env:SLACK_USER_TOKEN = if ($NoUserToken) { '' } else { 'xoxp-test' }
+  $env:SLACK_AR_KEEPAWAKE_DRY = '1'   # the runner logs that it would start the keep-awake holder instead of starting one
   $env:SLACK_AR_IDLE_MINUTES = if ($script:idleMin) { [string]$script:idleMin } else { '999' }   # test hook: minutes since his last keyboard or mouse input
   $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File $runner @a 2>&1 | Out-String
   [pscustomobject]@{ out = $out; code = $LASTEXITCODE }
@@ -131,11 +132,12 @@ try {
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
   Check ($cfg.convo_enabled -eq $true -and $cfg.thread_monitor_enabled -eq $true -and $cfg.convo_window_minutes -eq 180 -and $cfg.convo_burst_seconds -eq 90) 'Prompt 11 config defaults (live conversation, thread monitor)'
   $cfg.convo_poll_seconds = 1; $cfg.convo_burst_seconds = 3; $cfg.convo_active_minutes = 0; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8   # test speed: the real burst is 90 s
-  Check ($cfg.dm_due_minutes -eq 15-and $cfg.answer_quiet_seconds -eq 60 -and $cfg.pc_idle_minutes -eq 10 -and $cfg.reply_identity -eq 'user' -and $cfg.channel_due_minutes -eq 15 -and $cfg.channel_mentions_enabled -eq $true -and $cfg.analysis_enabled -eq $true -and $cfg.absent_after_minutes -eq 30 -and $cfg.research_enabled -eq $true -and $cfg.repropose_after_minutes -eq 120) 'config defaults'
+  Check ($cfg.dm_due_minutes -eq 15-and $cfg.answer_quiet_seconds -eq 30 -and $cfg.live_all_dms -eq $true -and $cfg.auto_jobs_enabled -eq $false -and $cfg.keepawake_enabled -eq $true -and $cfg.keepawake_max_hours -eq 4 -and $cfg.keepawake_display -eq $false -and $cfg.seen_gate_enabled -eq $true -and $cfg.pc_idle_minutes -eq 10 -and $cfg.reply_identity -eq 'user' -and $cfg.channel_due_minutes -eq 15 -and $cfg.channel_mentions_enabled -eq $true -and $cfg.analysis_enabled -eq $true -and $cfg.absent_after_minutes -eq 30 -and $cfg.research_enabled -eq $true -and $cfg.repropose_after_minutes -eq 120) 'config defaults'
   $s = LoadS; $arMsg = $s.channels[$CH][0]
   Check ($arMsg.text -match 'mode_away=shadow' -and $arMsg.text -match 'mode_answer=shadow') "AR-STATE starts in proposal mode: $($arMsg.text)"
   Check ($s.channels[$CH][1].text -match '`live`') 'control thread lists the live command'
-  $cfg.claude_path = "$root\stub-claude.ps1"; $cfg.wd_context_dir = "$root\fake-wdctx"; $cfg.unify_repo = "$root\fake-repo"; $cfg.max_claude_calls_per_cycle = 10; $cfg.max_research_calls_per_cycle = 5; $cfg.max_analysis_per_cycle = 5; $cfg.dm_due_minutes = 30; $cfg.work_start_ist = '00:00'; $cfg.work_end_ist = '23:59:59'; $cfg.app_dm_poll_minutes = 0; Check ([double]$cfg.ignore_before_ts -gt 1700000000) '-Init stamps the activation time'; $cfg.ignore_before_ts = 0; Check ([double]$cfg.mention_ignore_before_ts -gt 1700000000) '-Init stamps the mention cutoff'; $cfg.mention_ignore_before_ts = 0   # fixtures are pre-dated: open the cutoffs
+  $cfg.claude_path = "$root\stub-claude.ps1"; $cfg.wd_context_dir = "$root\fake-wdctx"; $cfg.unify_repo = "$root\fake-repo"; $cfg.max_claude_calls_per_cycle = 10; $cfg.max_research_calls_per_cycle = 5; $cfg.max_analysis_per_cycle = 5; $cfg.dm_due_minutes = 30; $cfg.work_start_ist = '00:00'; $cfg.work_end_ist = '23:59:59'; $cfg.app_dm_poll_minutes = 0; $cfg.live_all_dms = $false;   # the older sections test the classic timing; section 27 turns live-for-all on
+   Check ([double]$cfg.ignore_before_ts -gt 1700000000) '-Init stamps the activation time'; $cfg.ignore_before_ts = 0; Check ([double]$cfg.mention_ignore_before_ts -gt 1700000000) '-Init stamps the mention cutoff'; $cfg.mention_ignore_before_ts = 0   # fixtures are pre-dated: open the cutoffs
   $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
   $r = RunRunner @('-Status') -NoUserToken; Check ($r.code -eq 0 -and $r.out -match 'mode_away=shadow') "-Status works without the user token: $($r.out)"
   if ([Environment]::GetEnvironmentVariable('SLACK_USER_TOKEN', 'User') -or [Environment]::GetEnvironmentVariable('SLACK_USER_TOKEN', 'Machine')) { Write-Host '  (skipped: a real SLACK_USER_TOKEN exists in the env, so a missing token cannot be simulated)' }
@@ -170,7 +172,7 @@ try {
   Check ($ali.text -match 'proposal, nothing sent' -and $ali.text -match 'Proposed formal reply \(not sent\)' -and $ali.text -match $LABEL) 'Alice summary shows the proposal'
   Check ($ali.text -match "UD-10001 is 'In Test'") 'the Jira fact reached the evidence and the proposed answer'
   Check ($ali.text -match '\[email\]' -and $ali.text -notmatch 'alice\.test@example\.com') 'summary redacts the email in the quoted message'
-  Check ($ali.entry.pending_msg -match '_ref AR-DTESTALICE1-' -and $ali.entry.pending_msg -notmatch "get back to you" -and $ali.entry.pending_msg -notmatch 'Krishna is') 'a known answer is a direct answer: marker, no away note, no "he will get back to you"'
+  Check ($ali.entry.pending_msg -notmatch '_ref' -and $ali.entry.pending_msg -notmatch "get back to you" -and $ali.entry.pending_msg -notmatch 'Krishna is') 'a known answer is a direct answer: no ref marker, no away note, no "he will get back to you"'
   $bob = SummaryFor $s $st $ppl.bob.d
   Check ($bob.entry.pending_msg -match 'night support') 'answers-ok person gets the standing night-support line'
   $pri = SummaryFor $s $st $ppl.priya.d
@@ -215,7 +217,7 @@ try {
   AddMsg $s $CH $K "send`n`n_Sent using_ Claude" 5 $sumBob | Out-Null                 # AI-posted footer: ignored
   AddMsg $s $ppl.rita.d $ppl.rita.u 'WHICHBUILD please, it is urgent' 2700 | Out-Null    # live auto-send target
   AddMsg $s $ppl.gus.d $ppl.gus.u 'quick question about the release' 2700 | Out-Null          # propose-only by persona
-  AddMsg $s $ppl.vera.d $ppl.vera.u 'can you join a call' 2700 | Out-Null                   # propose-only by title (not in persona)
+  AddMsg $s $ppl.vera.d $ppl.vera.u 'can you join a call' 2700 | Out-Null                   # Prompt 17: an EM-or-above by title that is NOT listed propose-only is replied to (away note), not a proposal
   SaveS $s
   $st.handled[(SummaryFor $s $st $ppl.priya.d).key].at = (NowS) - 13 * 3600; SaveState $st     # make Priya's proposal 13 h old
   $r = RunRunner; Check ($r.code -eq 0) "cycle exit $($r.code): $($r.out)"
@@ -225,7 +227,7 @@ try {
   $lenPost = @($up | Where-Object { $_.channel -eq $ppl.lena.d }); Check ($lenPost.Count -eq 1 -and $lenPost[0].text -match 'team memories') 'send! delivered Lena proposal after the "already wrote" warning'
   Check (@($up | Where-Object { $_.channel -eq $ppl.priya.d }).Count -eq 0) 'stale (13 h) proposal not sent by plain send'
   Check (@($up | Where-Object { $_.channel -eq $ppl.bob.d }).Count -eq 0) 'bot / other-user / "Sent using" commands ignored'
-  $rit = @($up | Where-Object { $_.channel -eq $ppl.rita.d }); Check ($rit.Count -eq 1 -and $rit[0].text -match 'UD-10001' -and $rit[0].text -match $LABEL -and $rit[0].text -match '_ref AR-DTESTRITA01-' -and $rit[0].text -notmatch 'Krishna is' -and $rit[0].text -notmatch 'get back to you') 'live mode: Rita got the direct answer (label + answer + marker, no away note) automatically'
+  $rit = @($up | Where-Object { $_.channel -eq $ppl.rita.d }); Check ($rit.Count -eq 1 -and $rit[0].text -match 'UD-10001' -and $rit[0].text -match $LABEL -and $rit[0].text -notmatch '_ref' -and $rit[0].text -notmatch 'Krishna is' -and $rit[0].text -notmatch 'get back to you') 'live mode: Rita got the direct answer (label + answer, no ref marker, no away note) automatically'
   $acks = @(BotPosts $s $CH | Where-Object { $_.thread_ts } | ForEach-Object text)
   Check (($acks -match 'not sent: you have already written in that conversation').Count -eq 1) 'ack: not sent because Krishna already wrote'
   Check (($acks -match 'not sent: the proposal is over 12 hours old').Count -eq 1) 'ack: not sent because the proposal is stale'
@@ -239,9 +241,10 @@ try {
   Check (-not (SummaryFor $s $st $ppl.alice.d).entry.pending_msg -and (SummaryFor $s $st $ppl.alice.d).entry.sent_ts) 'sent proposal is cleared and marked sent'
   Check ((SummaryFor $s $st $ppl.priya.d).entry.pending_msg) 'stale proposal stays pending'
   Check ((SummaryFor $s $st $ppl.dan.d).entry.pending_msg -and -not (SummaryFor $s $st $ppl.dan.d).entry.sent_ts) 'old proposals are not auto-sent when switching to live'
-  Check (@($up | Where-Object { $_.channel -in $ppl.gus.d, $ppl.vera.d }).Count -eq 0) 'live mode: nothing sent to an EM or above (persona row or Slack title)'
+  Check (@($up | Where-Object { $_.channel -eq $ppl.gus.d }).Count -eq 0) 'live mode: nothing sent to a person listed propose-only in persona (Nagesh, Nitin, Renuka)'
   $gus = SummaryFor $s $st $ppl.gus.d; $ver = SummaryFor $s $st $ppl.vera.d
-  Check ($gus.entry.pending_msg -and $gus.text -match 'proposals only' -and $ver.entry.pending_msg -and -not $ver.entry.sent_ts) 'their suggested replies are still posted as proposals'
+  Check ($gus.entry.pending_msg -and $gus.text -match 'proposals only') 'the propose-only person\'s suggested reply is posted in #my-daily-update as a proposal'
+  Check (-not ($ver.text -match 'proposals only') -and -not $ver.entry.pending_msg) 'Prompt 17: a senior person who is not propose-only is no longer held back as a proposal (Slack title rule is off)'
   $ritSum = SummaryFor $s $st $ppl.rita.d; Check ($ritSum.text -match '\*DM auto-reply · sent\*' -and $ritSum.text -match '\*Sent:\*') 'summary for the automatic send says sent'
 
   Section '4. Re-run: nothing is sent twice'
@@ -721,6 +724,111 @@ try {
   $s = LoadS; $wt = @($s.channels[$CH] | Where-Object { $_.thread_ts -eq $wsum } | ForEach-Object text)
   Check (($wt -match 'Ship job' -and $wt -match 'ship-to-qa done' -and $wt -match 'session finished').Count -ge 1) 'the ship job reports its steps and finishes'
   $r = RunRunner @('-Shadow'); Check ($r.code -eq 0) 'dry run still works'
+
+  Section '25. Prompt 13: a command of his gets a reaction from the bot once it was read'
+  $s = LoadS; $st = LoadState
+  $rsum = (SummaryFor $s $st $ppl.dirk.d).entry.summary_ts
+  $cmdTs = AddMsg $s $CH $K 'thanks for the note, nothing to do here' 20 $rsum
+  $webTs = AddMsg $s $CH $K '🤖 KrishnaAiGen web job · Web job update · still fixing' 15 $rsum
+  $s.reactions = @(); SaveS $s
+  $r = RunRunner; Check ($r.code -eq 0) "cycle exit $($r.code): $($r.out)"
+  $s = LoadS; $rx = @($s.reactions)
+  Check (@($rx | Where-Object { $_.ts -eq $cmdTs -and $_.name -eq 'eyes' -and $_.token -eq 'bot' -and $_.channel -eq $CH }).Count -eq 1) 'his command got one :eyes: from the bot, in #my-daily-update'
+  Check (@($rx | Where-Object { $_.ts -eq $webTs }).Count -eq 0) 'a web-session note gets no reaction (it is not his command)'
+  $r = RunRunner; $s = LoadS
+  Check (@($s.reactions | Where-Object { $_.ts -eq $cmdTs }).Count -eq 1) 'a command already read is not reacted to twice'
+  $cmd2 = AddMsg $s $CH $K 'another note, still nothing to do' 20 $rsum; $s.fail_reactions = $true; SaveS $s
+  $r = RunRunner; Check ($r.code -eq 0) 'a bot without reactions:write does not break the cycle'
+  $s = LoadS; $s.fail_reactions = $false; SaveS $s
+
+  Section '26. Prompt 15: a live person is answered at once, Krishna stepping in stops it, and the wrap-up carries the conversation'
+  $r = RunRunner @('-Mode', 'live') -NoUserToken
+  $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg | Add-Member -NotePropertyName live_user_ids -NotePropertyValue @('UTESTIMM001', 'UTESTIMM002') -Force; $cfg.dm_due_minutes = 15; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  $s = LoadS; AddUser $s @{ n = 'Imma Immediate'; u = 'UTESTIMM001'; t = '' }; AddUser $s @{ n = 'Ian Immediate'; u = 'UTESTIMM002'; t = '' }; AddUser $s @{ n = 'Nia Notlive'; u = 'UTESTIMM003'; t = '' }
+  AddMsg $s 'DTESTIMM001' 'UTESTIMM001' 'ESCALATE need your input when free' 100 | Out-Null          # live person, message only 100 s old, Krishna is active
+  AddMsg $s 'DTESTIMM003' 'UTESTIMM003' 'ESCALATE need your input when free' 100 | Out-Null          # not on the list: stays a proposal
+  AddMsg $s 'DTESTIMM002' $K 'give me a minute, I am on it' 300 | Out-Null                               # Krishna is already in this chat
+  AddMsg $s 'DTESTIMM002' 'UTESTIMM002' 'WHICHBUILD which build then?' 100 | Out-Null
+  $s.krishna_presence = 'active'; SaveS $s; $script:idleMin = 1
+  $r = RunRunner; $s = LoadS
+  $i1 = @(UserPosts $s 'DTESTIMM001')
+  Check ($i1.Count -eq 1 -and $i1[0].text -match 'get back to you') "a live person is answered at once, while Krishna is active and before 15 minutes (got $($i1.Count) posts)"
+  Check (@(UserPosts $s 'DTESTIMM003').Count -eq 0) 'a person who is not on the list still waits (no reply while he is active)'
+  Check (@(UserPosts $s 'DTESTIMM002').Count -eq 0) 'Krishna wrote in the chat 5 min ago: nothing is sent for him'
+  Check ((AllLogs) -match 'Krishna took over') 'the takeover is logged'
+  # the chat goes quiet: one wrap-up with the conversation, only for the live person
+  $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg | Add-Member -NotePropertyName live_wrapup_quiet_minutes -NotePropertyValue 0 -Force; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  Start-Sleep -Seconds 2
+  for ($i = 0; $i -lt 4; $i++) { $r = RunRunner }
+  $s = LoadS; $wr = @(BotPosts $s $CH | Where-Object { $_.text -match 'Wrap-up · Imma Immediate' })
+  Check ($wr.Count -eq 1 -and $wr[0].text -match 'Conversation:' -and $wr[0].text -match 'Imma: ESCALATE need your input' -and $wr[0].text -match 'assistant:') 'the live person gets one wrap-up that contains the conversation'
+  $wn = @(BotPosts $s $CH | Where-Object { $_.text -match 'Wrap-up · Nia Notlive' -and $_.text -match 'Conversation:' })
+  Check ($wn.Count -eq 0) 'a person who is not live gets no conversation digest'
+  $script:idleMin = $null; $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg.live_user_ids = @(); $cfg.live_wrapup_quiet_minutes = 20; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  $r = RunRunner @('-Mode', 'shadow') -NoUserToken
+
+  Section '27. Prompt 14 (file): everyone is answered after 30 s unless he has seen it; work requests ping him; PR review and wd-context items start jobs'
+  $r = RunRunner @('-Mode', 'live') -NoUserToken
+  $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg.live_user_ids = @(); $cfg.live_all_dms = $true; $cfg.auto_jobs_enabled = $true; $cfg.convo_quiet_seconds = 1; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  New-Item -ItemType Directory -Force "$root\fake-wdctx\tickets\UD-10001\questions" | Out-Null
+  Set-Content "$root\fake-wdctx\tickets\UD-10001\questions\Q-wes-1.md" "---`nid: Q-wes-1`ntype: question`nfrom: wes`nto: krishna`nstatus: open`n---`n# question`n" -Encoding utf8
+  $s = LoadS
+  foreach ($u in @(@('Ava All', 'UTESTALL001', ''), @('Bea All', 'UTESTALL002', ''), @('Cal Seen', 'UTESTALL003', ''), @('Dee Quiet', 'UTESTALL004', ''), @('Eli Nomarker', 'UTESTALL005', ''), @('Fay Needs', 'UTESTALL006', ''), @('Gil Director', 'UTESTALL007', 'Director of Engineering'), @('Pete Review', 'UTESTALL008', ''), @('Wes Context', 'UTESTALL009', ''), @('Hal Old', 'UTESTALL010', ''), @('Una Plain', 'UTESTALL011', ''))) { AddUser $s @{ n = $u[0]; u = $u[1]; t = $u[2] } }
+  AddMsg $s 'DTESTALL001' 'UTESTALL001' 'WHICHBUILD which build has the fix?' 40 | Out-Null
+  AddMsg $s 'DTESTALL002' 'UTESTALL002' 'ESCALATE need your input when free' 40 | Out-Null
+  $seenTs = AddMsg $s 'DTESTALL003' 'UTESTALL003' 'WHICHBUILD one he has already read' 40
+  AddMsg $s 'DTESTALL004' 'UTESTALL004' 'WHICHBUILD still typing the rest' 10 | Out-Null
+  AddMsg $s 'DTESTALL006' 'UTESTALL006' 'NEEDSME please restore the backup xyz.bak' 40 | Out-Null
+  AddMsg $s 'DTESTALL007' 'UTESTALL007' 'ESCALATE a director ask' 40 | Out-Null
+  $prTs = AddMsg $s 'DTESTALL008' 'UTESTALL008' 'Pls review PR https://bitbucket.org/webgility/unify-enterprise/pull-requests/10500 when free' 40
+  $wcTs = AddMsg $s 'DTESTALL009' 'UTESTALL009' '[wd-context] UD-10001 · question from Wes Context · Q-wes-1 · due 2026-12-01' 40
+  AddMsg $s 'DTESTALL010' 'UTESTALL010' 'WHICHBUILD an old question from yesterday' 28800 | Out-Null
+  AddMsg $s 'DTESTALL011' 'UTESTALL011' 'is the team free for a catch-up sometime' 40 | Out-Null
+  $s.last_read = @{ 'DTESTALL003' = $seenTs }; $s.krishna_presence = 'active'; $s.reactions = @(); SaveS $s; $script:idleMin = 1
+  $r = RunRunner; Check ($r.code -eq 0) "cycle exit $($r.code): $($r.out)"
+  $s = LoadS
+  Check ((@(UserPosts $s 'DTESTALL001').Count -eq 1) -and (@(UserPosts $s 'DTESTALL001')[0].text -match 'UD-10001')) 'anyone is answered after 30 s, while he is active on Slack and the PC (no 15-minute wait)'
+  Check (@(UserPosts $s 'DTESTALL002').Count -eq 1) 'a hint / away note goes out the same way, not only a direct answer'
+  Check (@(UserPosts $s 'DTESTALL003').Count -eq 0) 'a message he has already read (read marker) gets no reply'
+  Check (@(UserPosts $s 'DTESTALL004').Count -eq 0) 'someone still writing (under 30 s quiet) is not answered yet'
+  Check (@(UserPosts $s 'DTESTALL006').Count -eq 0) 'a work request he must do himself gets no reply'
+  $needs = @(BotPosts $s $CH | Where-Object { $_.text -match 'Needs you' -and $_.text -match 'restore the backup' })
+  Check ($needs.Count -eq 1) 'that work request is pinged in #my-daily-update with the message quoted'
+  Check (@(UserPosts $s 'DTESTALL007').Count -eq 0) 'a director keeps the stricter timing (no immediate note)'
+  $pl = @(UserPosts $s 'DTESTALL011')
+  Check ($pl.Count -eq 1 -and @($pl[0].text -split "`n").Count -eq 2 -and $pl[0].text -match $LABEL -and $pl[0].text -match 'Krishna is .*get back to you' -and $pl[0].text -notmatch '_ref') 'Prompt 16: a plain away note is the label plus ONE short line, with no ref text'
+  Check (@($s.posts | Where-Object { $_.token -eq 'user' -and $_.text -match '_ref' }).Count -eq 0) 'Prompt 16: no message sent as him carries ref text'
+  Check (@(UserPosts $s 'DTESTALL010').Count -eq 0 -and @(BotPosts $s $CH | Where-Object { $_.text -match 'Older than 6 hours' }).Count -ge 1) 'a message older than 6 hours is never answered automatically; it stays a proposal'
+  Check (@($s.reactions | Where-Object { $_.ts -eq $prTs -and $_.name -eq 'eyes' -and $_.token -eq 'user' -and $_.channel -eq 'DTESTALL008' }).Count -eq 1) 'a PR-review ask gets :eyes: as him in the person DM'
+  Check ((@(UserPosts $s 'DTESTALL008').Count -ge 1) -and (@(UserPosts $s 'DTESTALL008')[0].text -match 'reviewing PR #10500')) 'and a short "I am reviewing PR #10500" reply'
+  Check ((@($s.reactions | Where-Object { $_.ts -eq $wcTs -and $_.name -eq 'eyes' }).Count -eq 1) -and (@(UserPosts $s 'DTESTALL009')[0].text -match 'looking into this')) 'a wd-context item addressed to him gets :eyes: and "looking into this"'
+  $st = LoadState; $jk = @($st.jobs.Values | ForEach-Object { $_.kind })
+  Check ($jk -contains 'review' -and $jk -contains 'wdctx') "a review job and a wd-context job were started (got: $($jk -join ', '))"
+  $rj = @($st.jobs.Values | Where-Object { $_.kind -eq 'review' })[0]; $rq = Get-Content "$($rj.dir)\request.json" -Raw | ConvertFrom-Json
+  Check ($rq.extra.pr.id -eq '10500' -and $rq.extra.pr.repo -eq 'unify-enterprise' -and (Get-Content "$($rj.dir)\prompt.md" -Raw) -match 'pr-review' -and (Get-Content "$($rj.dir)\prompt.md" -Raw) -notmatch '\{\{') 'the review job carries the validated PR and a filled-in prompt'
+  for ($i = 0; $i -lt 30; $i++) { Start-Sleep -Seconds 3; $r = RunRunner; $st = LoadState; if (@($st.jobs.Values | Where-Object { $_.status -in 'queued', 'running' }).Count -eq 0) { break } }
+  $s = LoadS
+  Check (@(UserPosts $s 'DTESTALL008' | Where-Object { $_.text -match 'Review is on the PR' }).Count -eq 1 -and @($s.reactions | Where-Object { $_.ts -eq $prTs -and $_.name -eq 'white_check_mark' }).Count -eq 1) 'when the review job ends the person gets the result and a check mark'
+  Check (@(UserPosts $s 'DTESTALL009' | Where-Object { $_.text -match 'Intended as per the plan' }).Count -eq 1 -and @($s.reactions | Where-Object { $_.ts -eq $wcTs -and $_.name -eq 'white_check_mark' }).Count -eq 1) 'the wd-context job replies and marks it done too'
+  $r = RunRunner; $s = LoadS; Check (@(UserPosts $s 'DTESTALL008').Count -eq 2 -and @(UserPosts $s 'DTESTALL001').Count -eq 1) 'a further cycle sends nothing twice'
+  # no read marker: recent PC input means he is in the chat; no input means he is not
+  $s = LoadS; AddMsg $s 'DTESTALL005' 'UTESTALL005' 'WHICHBUILD no marker for this one' 40 | Out-Null; $s.no_read_marker = $true; SaveS $s
+  $script:idleMin = 0.2; $r = RunRunner; $s = LoadS
+  Check (@(UserPosts $s 'DTESTALL005').Count -eq 0) 'no read marker and PC input 12 s ago: treated as present, no reply'
+  $script:idleMin = 30; $r = RunRunner; $s = LoadS
+  Check (@(UserPosts $s 'DTESTALL005').Count -eq 1) 'no read marker and no input for 30 min: answered'
+  $s = LoadS; $s.no_read_marker = $false; SaveS $s
+  $script:idleMin = $null; $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg.live_all_dms = $false; $cfg.auto_jobs_enabled = $false; $cfg.convo_quiet_seconds = 15; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  $r = RunRunner @('-Mode', 'shadow') -NoUserToken
+
+  Section '28. Prompt 15 (file): the runner holds the PC awake during its cycle and makes sure the keep-awake holder runs'
+  $logs = AllLogs
+  Check ($logs -match 'keep-awake: holder not running, would start it \(dry\)') 'a cycle checks the keep-awake holder and would start it when it is not running'
+  $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg | Add-Member -NotePropertyName keepawake_enabled -NotePropertyValue $false -Force; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  $before = ([regex]::Matches((AllLogs), 'would start it \(dry\)')).Count
+  $r = RunRunner @('-Mode', 'shadow') -NoUserToken; $r = RunRunner
+  Check (([regex]::Matches((AllLogs), 'would start it \(dry\)')).Count -eq $before) 'with keepawake_enabled false nothing is started'
+  $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg.keepawake_enabled = $true; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
 }
 finally {
   if ($stub -and -not $stub.HasExited) { Stop-Process -Id $stub.Id -Force }

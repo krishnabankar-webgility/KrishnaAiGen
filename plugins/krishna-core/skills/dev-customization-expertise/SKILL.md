@@ -80,6 +80,12 @@ public const string NODE_NAME_ = "NODE_NAME_";
 - **Small-change strategy:** If small edits are enough, avoid new abstractions.
 - **Separate methods for larger changes:** Add helper methods when logic grows.
 - **No scheduler changes** unless the user **explicitly** requests them.
+- **Sales Order → partial invoice (invoice from shipped items) is a licensed feature now, not a node (Krishna,
+  2026-11-24, UD-34007).** UD-33832 (released in 9.12.1) replaced `CREATE_INVOICE_FOR_SHIPPED_ITEMS_<ProfileID>` with
+  the portal licence `SALES_ORDER_FULFILLMENT`. Gate any new change in this flow with
+  `CommonUtility.IsCreateInvoiceForShippedItemsEnabled(profileID)` (`Desktop/WgUtility/CommonUtility.cs`; long and
+  string overloads). It returns true for a profile that still carries the node (exact match, transition) or for a
+  licensed account with the profile in `ShippedItemsInvoiceProfiles`. Never check the node directly in new code.
 
 ## WD house coding conventions — apply while writing, not at review
 
@@ -111,6 +117,14 @@ Mined from 373 reviewer comments on 285 unify-enterprise PRs (2026-11-18, UD-338
 | 22 | Node-only filters/rules go after the node check inside the method, even when the caller is already guarded; public methods guard themselves | filter first, node check later | UD-33880 re-review |
 | 23 | Scheduler log: write a recurring condition (e.g. a settings conflict) once per change, not once per tick; keep `Dispose`/`components` for WinForms helpers like `ToolTip` | `new ToolTip().SetToolTip(...)` | UD-33880 re-review |
 | 24 | Result messages to the user should use the count the DAL returned, not the size of the selection | `foreach selected: "Deleted"` | UD-33880 re-review |
+| 25 | A thread that shows WinForms UI: `SetApartmentState(STA)` and `IsBackground = true` (UD-22614); never `Thread.Sleep` on the UI thread in a `finally` after `await`; shared field read across threads is `volatile` or an event | `new Thread(() => form.ShowDialog())` | UD-33880 PR reviews (raised 3 times) |
+| 26 | A regex that must keep literal `<` / `>` in text (HTML-to-text): table-driven test it with real tags (boolean attributes like `nowrap`, `<nobr>`) AND ambiguous text (`a<b and c>d`) before shipping; "optional attribute value" makes `<b and c>` a tag | tag regex tested on 2 cases | UD-33880 PR review 20 Nov |
+| 27 | A setting documented "0 = off" (`GUID_RECOVERY_DAYS_<n>`) is honoured at every new call site: skip, don't clamp to the default | `If days <= 0 Then days = 90` | UD-33880 PR review 20 Nov |
+| 28 | Pair QuickBooks responses with requests by reading the name/ID back from the response, not by list position | `respList.GetAt(i)` against `asked(i)` | UD-33880 PR review 20 Nov |
+| 29 | A new column/field is read behind the same gate as it is written, at EVERY read site (order read, item read, Update-tab read); compare sibling reads of the new fields before adding one | one read gated, the sibling read of the same feature ungated | UD-34007 PR 10532 |
+| 30 | Group and look up the same key with the same comparer on the producer and consumer side (tax keys and discount keys both `StringComparer.OrdinalIgnoreCase`; lookups by `UtilityFunctions.ToEqual`) | `GroupBy` default comparer on one list and `OrdinalIgnoreCase` on its sibling | UD-34007 PR 10532 |
+| 31 | A big VB/C# ticket still runs the lint on the whole branch diff, VB included, and the lint is a gate before the **first** push: UD-34007's first push skipped it and the bot raised 5 C# hits while 20 VB hits were waiting behind them | pushing without the lint, or fixing only the lines a reviewer named | UD-34007 PR 10532 |
+| 32 | A node check on a line this branch adds uses `CommonUtility.IsCustomizationNodeEnabledForProfile(CustomizationConstant.X, profileID)` even when the old code next to it uses `Contains(X + id)`; flag the old sites, never mirror them (`_1` also matches `_11`) | `CustomizationNode.Contains(X + profileID)` on a new line "to match the existing code" | UD-34007 QA Q-rajat-2 |
 
 Two reviewer asks that conflict with standing rules here; follow the rule, and say so in the PR:
 - **Node check style (UD-33880 P13, supersedes P12):** every line the branch adds or rewrites uses `CommonUtility.IsCustomizationNodeEnabledForProfile(NODE, profileId)` (exact match), never `CustomizationNode.Contains(NODE + id)`. Existing develop `Contains` sites are not swept (UD-33709 P16: conflicts with the generic feature-settings work); list them to Krishna as a flag (file:line, node, prefix-collision risk) and change them only when he says so. Even for a prefix-match bug on the ticket's own node, fix the new lines first (UD-33983: the new `IsPurchaseOrderTaskEnabled` alone was enough). The lint script flags `CustomizationNode.Contains(` on added lines.
@@ -153,6 +167,11 @@ catch (Exception ex)
     KibanaLogger.LogError("MethodName", ex, profileId);
 }
 ```
+
+## Reviewer suggestions (Krishna, 2026-11-24)
+When a PR review comment suggests something: take it if it is valid and better than what is implemented (clearer, safer, fewer paths, matches
+the house helper). Don't take it if my code is better or already follows the existing or planned design (Prompts file, plan md); answer
+on the PR that it doesn't fit this design or use case. Criticals follow the `pr-review` flow (flag and wait in a local session).
 
 ## Mandatory code structure pattern
 

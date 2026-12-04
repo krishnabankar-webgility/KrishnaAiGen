@@ -43,8 +43,10 @@ $Channel    = 'C0B0CBW8G03'        # #my-daily-update
 $Krishna    = 'U08FTS2SRAP'
 $SkipUsers  = @('U0AFJGQSR8X', 'U0APDD2PYRX', 'USLACKBOT')   # Claude app, KrishnaAiGen bot, Slackbot
 $Disclosure = "🤖 *KrishnaAiGen* · Krishna's AI assistant · auto-reply"
-$Closing    = "Your message is noted and he has been informed. He'll get back to you himself."
-$MarkerRx   = '_ref AR-D[A-Z0-9]+-\d+\.\d+_'
+$Closing    = "He'll get back to you himself."
+# Prompt 16 (file): no visible "_ref AR-..._" line any more. An assistant message is recognised by its label line (every auto message starts with $Disclosure);
+# the old marker is still matched so messages sent before this change are not mistaken for Krishna's own.
+$MarkerRx   = '(?:_ref AR-D[A-Z0-9]+-\d+\.\d+_|(?::robot_face:|🤖)?\s*\*KrishnaAiGen\* · Krishna''s AI assistant · auto-reply)'
 $WdCtxRx    = '/wd-answer|\[wd-context\]'
 $HelpSummary = '*How to answer a summary.* Reply in its thread:
 • `send` – deliver the proposed (formal) reply exactly as shown (refused if you have written in that DM since, or it is over 12 h old)
@@ -181,7 +183,7 @@ if ($Init) {
     work_start_ist   = '10:30'
     work_end_ist     = '22:30'
     dm_due_minutes   = 15          # a hint or away note waits this long (and needs Krishna away everywhere); a correct answer goes out at once
-    answer_quiet_seconds = 60      # how long a person must be quiet before a message is looked at
+    answer_quiet_seconds = 30      # how long a person must be quiet before a message is looked at (Prompt 14 of the prompts file: 30 s)
     pc_idle_minutes  = 10          # no keyboard or mouse input for this long (with Slack away) counts as away
     poll_minutes     = 5           # informational: Register-SlackAutoReplyTask.ps1 sets the real interval (5 in phase 1, 15 in phase 2; reading Slack costs nothing)
     ignore_before_ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()   # DMs sent before activation are never acted on
@@ -202,6 +204,22 @@ if ($Init) {
     job_effort               = 'high'
     job_max_minutes          = 240
     max_concurrent_jobs      = 1
+    live_max_age_minutes     = 360      # a message older than this is never answered automatically (it stays a proposal), so a backlog is not answered days late
+    live_all_dms             = $true    # Prompt 14 (file): with live_user_ids empty, every DM person (answers-ok / references-ok) is answered after answer_quiet_seconds unless Krishna has seen the message
+    seen_gate_enabled        = $true    # do not answer a message Krishna has already read (Slack read marker); without one, recent PC input counts as present
+    seen_fallback_idle_seconds = 60
+    auto_jobs_enabled        = $false   # a PR-review ask or a wd-context item in a DM starts a PC job at once (scenarios 3 and 6); needs his go-ahead in config
+    auto_jobs_per_day        = 6
+    keepawake_enabled        = $true    # Prompt 15 (file): KeepAwake.ps1 stops Windows sleeping while a job / DM conversation / Claude session is working; normal sleep rules apply when it is quiet
+    keepawake_hold_minutes   = 10       # a Claude session that used CPU within this time still counts as working
+    keepawake_max_hours      = 4        # never hold longer than this in one stretch
+    keepawake_min_battery    = 20       # not on battery below this percent
+    keepawake_display        = $false   # $true keeps the screen on all the time the holder holds (also in the grace time)
+    keepawake_display_while_working = $false  # Prompt 17: the screen follows the Windows screen-off setting even while work runs (the PC is held awake, not the screen); $true keeps the screen on while working
+    keepawake_grace_minutes  = 60       # after the last work the PC stays awake this long; then released and the Windows sleep setting applies
+    dm_react_enabled         = $true    # eyes / done reactions as Krishna in the person's DM (user scope reactions:write)
+    ack_reaction_enabled     = $true    # react (bot, reactions:write) to a command of Krishna's once it was read (Prompt 13)
+    ack_reaction             = 'eyes'
     thread_monitor_enabled   = $true    # threads Krishna started: read the replies, suggest an answer in #my-daily-update only (Prompt 11)
     thread_quiet_seconds     = 120
     convo_enabled            = $true    # a conversation the assistant started in his absence continues in real time, no 15-minute wait (Prompt 11)
@@ -464,7 +482,7 @@ function Get-SlackVerification([string[]]$terms) {
 }
 function Get-Evidence($texts) {
   $keys = @(([regex]::Matches(($texts -join ' '), '(?i)\bUD[-_ ]?(\d{4,6})\b') | ForEach-Object { "UD-$($_.Groups[1].Value)" }) | Select-Object -Unique -First 5)
-  $jira = @(); $branches = @(); $vault = @()
+  $jira = @(); $branches = @(); $vault = @(); $notes = @(); $commits = @()
   foreach ($k in $keys) {
     if ($JiraToken -and $JiraBase) {
       try {
@@ -478,8 +496,21 @@ function Get-Evidence($texts) {
     try { $branches += @(git -C $config.unify_repo for-each-ref --format='%(refname:short)' refs/remotes/origin 2>$null | Where-Object { $_ -match "UD[-_]$num" }) } catch { }
     $idx = Join-Path $config.wd_context_dir "tickets\$k\index.md"
     if (Test-Path $idx) { $t = Get-Content $idx -Raw; $vault += [ordered]@{ key = $k; file = $idx; excerpt = $t.Substring(0, [Math]::Min(4000, $t.Length)) } }
+    # Prompt 14: the implementation plan / RCA notes of the ticket (top-level *.md only; screenshots, logs and data files stay unused) and what the branch holds.
+    try {
+      $refDir = Join-Path (Split-Path -Parent $config.unify_repo) "Reference\$k"
+      if (Test-Path $refDir) {
+        foreach ($f in @(Get-ChildItem $refDir -Filter *.md -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 2)) {
+          $t = Hide-Secrets (Get-Content $f.FullName -Raw)
+          $notes += [ordered]@{ key = $k; file = $f.FullName; modified = $f.LastWriteTime.ToString('yyyy-MM-dd'); excerpt = $t.Substring(0, [Math]::Min(5000, $t.Length)) }
+        }
+      }
+      foreach ($b in @($branches | Where-Object { $_ -match "UD[-_]$num" } | Select-Object -Unique -First 2)) {
+        $commits += [ordered]@{ key = $k; branch = $b; log = @(git -C $config.unify_repo log --format='%h %ad %s' --date=short -6 "origin/$($b -replace '^origin/', '')" 2>$null | ForEach-Object { Get-Clip (Hide-Secrets $_) 200 }) }
+      }
+    } catch { Log "evidence: plan notes or commits failed for ${k}: $_" }
   }
-  [ordered]@{ ticket_keys = $keys; jira = $jira; branches_as_of_last_fetch = @($branches | Select-Object -Unique); wd_context = $vault }
+  [ordered]@{ ticket_keys = $keys; jira = $jira; branches_as_of_last_fetch = @($branches | Select-Object -Unique); wd_context = $vault; reference_notes = $notes; recent_commits = $commits }
 }
 function Invoke-Reasoner($evidence, $runDir) {
   $evidence | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $runDir 'evidence.json') -Encoding utf8
@@ -541,6 +572,18 @@ function Send-Summary($lines, $threadTs) {
   $a = @{ channel = $Channel; text = ($lines -join "`n"); unfurl_links = $false; unfurl_media = $false }
   if ($threadTs) { $a.thread_ts = $threadTs }
   (Invoke-Slack $Bot 'chat.postMessage' $a -Post).ts
+}
+# Prompt 13: acknowledge a command Krishna typed in #my-daily-update with a reaction from the bot (needs the bot scope reactions:write).
+# Best effort: a missing scope or an already-set reaction never stops the cycle; after a missing scope it stops trying until the next run.
+$script:ackOff = $false
+function Add-AckReaction($ts) {
+  if ($script:ackOff -or -not [bool](Cfg 'ack_reaction_enabled' $true)) { return }
+  try { Invoke-Slack $Bot 'reactions.add' @{ channel = $Channel; timestamp = [string]$ts; name = [string](Cfg 'ack_reaction' 'eyes') } -Post | Out-Null }
+  catch {
+    if ("$_" -match 'already_reacted') { return }
+    if ("$_" -match 'missing_scope|not_allowed_token_type|invalid_name') { $script:ackOff = $true; Log "Ack reaction off for this run: $_ (add the bot scope reactions:write and reinstall the app)" }
+    else { Log "Ack reaction failed: $_" }
+  }
 }
 # Record the episode first (so a reply is never sent twice), then post its summary. If the post fails, the text stays in
 # state and is re-posted next cycle, so a proposal or a sent reply never goes unreported.
@@ -642,6 +685,81 @@ Rules: found=false and an empty exact_body when you are not sure. Never put cred
   $t.Substring($i, $j - $i + 1) | ConvertFrom-Json
 }
 
+# Prompt 15 / Prompt 14 (file): true when this person is answered at once, from the first message (after the quiet time), whether or not Krishna is away.
+# Needs mode_away live, a DM or app DM (never a channel), an answers-ok / references-ok person, and either the person on live_user_ids or, with the
+# list empty, config live_all_dms. Leadership (away-only) and senior (propose-only) people keep the older, stricter timing.
+function Test-LiveImmediate($partner, $src, $policy = 'answers-ok') {
+  if (-not [bool](Cfg 'live_reply_immediately' $true) -or $src -notin 'dm', 'app' -or $ar.mode_away -ne 'live') { return $false }
+  if ($policy -notin 'answers-ok', 'references-ok') { return $false }
+  $ids = @($config.live_user_ids | Where-Object { $_ })
+  if ($ids.Count) { return [bool]($partner -in $ids) }
+  return [bool](Cfg 'live_all_dms' $true)
+}
+# Has Krishna already seen the person's latest message? Slack's read marker for his DM (conversations.info last_read, user token). "Seen but not
+# answered" means he will answer himself, so nothing is sent. With no read marker, input on this PC in the last seen_fallback_idle_seconds counts as present.
+function Test-KrishnaSeen($dm, $lastTs) {
+  if (-not [bool](Cfg 'seen_gate_enabled' $true)) { return $false }
+  try {
+    $lr = [string](Invoke-Slack $Usr 'conversations.info' @{ channel = $dm }).channel.last_read
+    if ($lr) { return ((TsNum $lr) -ge (TsNum $lastTs)) }
+  } catch { Log "seen: no read marker for ${dm}: $_" }
+  $idle = Get-IdleMinutes
+  return [bool]($idle -ge 0 -and ($idle * 60) -lt [int](Cfg 'seen_fallback_idle_seconds' 60))
+}
+# Eyes when he starts on a message, a check mark when done: reactions AS Krishna in the person's DM (the bot is not in that DM).
+$script:dmReactOff = $false
+function Add-DmReaction($dm, $ts, [string]$name) {
+  if ($script:dmReactOff -or -not [bool](Cfg 'dm_react_enabled' $true)) { return }
+  try { Invoke-Slack $Usr 'reactions.add' @{ channel = $dm; timestamp = [string]$ts; name = $name } -Post | Out-Null }
+  catch {
+    if ("$_" -match 'already_reacted') { return }
+    if ("$_" -match 'missing_scope|not_allowed_token_type|invalid_name|no_permission') {
+      $script:dmReactOff = $true; Log "DM reaction off for this run: $_ (the user token needs the scope reactions:write)"
+      if (-not $state.react_warned) { $state.react_warned = $now; Save-State; Send-KrishnaAlert 'the user token has no `reactions:write` scope, so the eyes and done reactions in DMs are not set. Add the user scope to the Slack app and reinstall (docs/slack-app-manifest-scopes-channel-posting.json).' $state }
+    }
+    else { Log "DM reaction failed: $_" }
+  }
+}
+# A Bitbucket pull request named in a message: only the webgility workspace counts. "PR 10500" alone means unify-enterprise.
+function Get-PrRef([string]$text) {
+  if ($text -match '(?i)https://bitbucket\.org/webgility/([A-Za-z0-9_.-]+)/pull-requests/(\d+)') { return @{ repo = $Matches[1]; id = $Matches[2] } }
+  if ($text -match '(?i)\bPR\s*#?\s*(\d{4,6})\b') { return @{ repo = 'unify-enterprise'; id = $Matches[1] } }
+  $null
+}
+# A wd-context message names a ticket and a question id. The script reads the vault file itself: only an open item addressed to Krishna counts.
+function Find-VaultItem([string]$text) {
+  $vault = [string]$config.wd_context_dir
+  foreach ($q in [regex]::Matches($text, '\bQ-[a-z]+-\d+\b')) {
+    foreach ($t in [regex]::Matches($text, '\bUD-\d{4,6}\b')) {
+      $f = Join-Path $vault "tickets\$($t.Value)\questions\$($q.Value).md"
+      if (-not (Test-Path $f)) { continue }
+      $fm = (Get-Content $f -TotalCount 25) -join "`n"
+      $to = if ($fm -match '(?m)^to:\s*(\S+)') { $Matches[1] } else { '' }
+      $st = if ($fm -match '(?m)^status:\s*(\S+)') { $Matches[1] } else { '' }
+      $ty = if ($fm -match '(?m)^type:\s*(\S+)') { $Matches[1] } else { 'question' }
+      if ($to -eq 'krishna' -and $st -in 'open', 'changes-requested') { return @{ ticket = $t.Value; qid = $q.Value; type = $ty; file = $f } }
+    }
+  }
+  $null
+}
+function Test-AutoJobBudget {
+  $day = Get-Date -Format 'yyyy-MM-dd'
+  if (-not $state.auto_jobs_day -or $state.auto_jobs_day.date -ne $day) { $state.auto_jobs_day = @{ date = $day; n = 0 } }
+  [int]$state.auto_jobs_day.n -lt [int](Cfg 'auto_jobs_per_day' 6)
+}
+# When an auto-started job ends: tell the person (the reply text comes from the job, checked like any reply) and mark their message done.
+function Complete-AutoJob($j) {
+  $j.done_sent = $true
+  try {
+    $kr = @(Get-EpTimeline ([pscustomobject]@{ src = 'dm'; dm = $j.dm; thread_ts = $j.reply_thread }) | Where-Object { (TsNum $_.ts) -gt (TsNum $j.msg_ts) -and $_.user -eq $Krishna -and $_.text -notmatch $MarkerRx })
+    if ($kr) { Log "auto job $($j.id): Krishna wrote in the chat; nothing sent for him."; return }
+    $text = [string]$j.reply
+    if (-not $text -or -not (Test-SafeBody $text)) { $text = 'Done on my side. Krishna has the details and will follow up if anything is left.' }
+    Send-Reply $j.dm $j.partner (@($Disclosure, $text) -join "`n") $j.reply_thread 'user-dm' | Out-Null
+    Add-DmReaction $j.dm $j.msg_ts 'white_check_mark'
+  } catch { Log "auto job reply failed: $_" }
+}
+
 # --- One unanswered conversation lane, from any source (dm, mention, app) ----------------------
 # $c: src, via (user-dm | user-channel | bot-dm), dm (channel id), partner, pu, tl (lane + context timeline), lane, g, pm (their new messages),
 #     reply_thread, where_label, chan_name, chan_private
@@ -655,34 +773,66 @@ function Invoke-Episode($c) {
   if ($prev -and $prev.type -ne 'SILENT' -and ($now - [long]$prev.at) -lt $coolSec) { return }     # a proposal is already waiting: don't re-propose every few minutes
   # Prompt 11: a conversation the assistant already started (an auto-reply is in the lane, Krishna has not written) is real time: no 15-minute wait.
   $convo = [bool]($c.convo -or ($src -eq 'app' -and $g -gt 0))
+  $stale = [bool](-not $convo -and $src -ne 'thread' -and ($now - (TsNum $pm[0].ts)) -gt 60 * [int](Cfg 'live_max_age_minutes' 360))
+  $policy = Get-PersonaPolicy $partner
+  if ($policy -in 'answers-ok', 'references-ok' -and $pu.title -match $leadRx) { $policy = 'away-only' }   # PM, EM and above, even if not listed
+  # Prompt 17 (file): only the people marked propose-only in persona.md (Nagesh, Nitin, Renuka) are proposals; any other senior person is replied to. Title rule is opt-in (senior_title_propose_only).
+  if ($policy -ne 'never' -and [bool](Cfg 'senior_title_propose_only' $false) -and $pu.title -match $seniorRx) { $policy = 'propose-only' }
+  if ($src -eq 'thread' -and $policy -ne 'never') { $policy = 'answers-ok' }                         # a suggestion for Krishna's own thread: nothing is sent, so no category limits
+  if ($c.convo -and $policy -in 'away-only', 'propose-only', 'never') { return }                     # leadership and no-reply people are never talked with live
+  # Prompt 15 / Prompt 14 (file): a live person is answered after the quiet time, whether or not Krishna is away; the tone follows persona + title.
+  # Krishna stepping into the chat is the stop signal (Invoke-DmScan skips a lane he wrote in or reacted to), and so is a message he has already read.
+  $immediate = (-not $stale) -and (Test-LiveImmediate $partner $src $policy)
   $quietSec = if ($src -eq 'mention') { 300 } elseif ($src -eq 'thread') { [int](Cfg 'thread_quiet_seconds' 120) } elseif ($convo) { [int](Cfg 'convo_quiet_seconds' 15) } else { [int](Cfg 'answer_quiet_seconds' 60) }
   if ($now - (TsNum $pm[-1].ts) -lt $quietSec) { return }                                          # still typing
   $trig = @($pm | Where-Object { $_.text -notmatch $WdCtxRx })
-  $waitSec = if ($convo) { 0 } else { switch ($src) { 'mention' { $mentionDueSec } 'thread' { 0 } 'app' { 0 } default { $dueSec } } }
+  $waitSec = if ($convo -or $immediate) { 0 } else { switch ($src) { 'mention' { $mentionDueSec } 'thread' { 0 } 'app' { 0 } default { $dueSec } } }
   $due = [bool]$trig -and ($now - (TsNum $trig[0].ts)) -ge $waitSec
+  if ($immediate -and $src -eq 'dm' -and -not $Shadow -and (Test-KrishnaSeen $dm $pm[-1].ts)) { Log "DM $dm lane ${laneName}: Krishna has already seen it; not answering for him."; return }
 
-  $policy = Get-PersonaPolicy $partner
-  if ($policy -in 'answers-ok', 'references-ok' -and $pu.title -match $leadRx) { $policy = 'away-only' }   # PM, EM and above, even if not listed
-  if ($policy -ne 'never' -and $pu.title -match $seniorRx) { $policy = 'propose-only' }                      # EM and above, even if not listed
-  if ($src -eq 'thread' -and $policy -ne 'never') { $policy = 'answers-ok' }                         # a suggestion for Krishna's own thread: nothing is sent, so no category limits
-  if ($c.convo -and $policy -in 'away-only', 'propose-only', 'never') { return }                     # leadership and no-reply people are never talked with live
   $muted = $state.mutes[$partner] -and [long]$state.mutes[$partner] -gt $now
   $entry = @{ at = $now; dm = $dm; partner = $partner; partner_name = $pu.name; first_ts = $pm[0].ts; last_ts = $pm[-1].ts; permalink = ''
               src = $src; via = $c.via; chan_name = [string]$c.chan_name; thread_ts = [string]$c.reply_thread; lane = $laneName
               sent_ts = ''; pending_msg = ''; exact_msg = ''; convo = $convo }
   $kindName = switch ($src) { 'mention' { 'Mention' } 'thread' { 'Thread' } 'app' { 'App DM' } default { $(if ($convo) { 'DM conversation' } else { 'DM' }) } }
 
+  # Prompt 14 (file), scenarios 3 and 6: a PR-review ask, or a wd-context item addressed to Krishna, starts a PC job at once: eyes, a short "on it", the job, then a check mark.
+  if ($immediate -and $src -eq 'dm' -and -not $muted -and -not $Shadow -and [bool](Cfg 'auto_jobs_enabled' $false)) {
+    $allText = (($pm | ForEach-Object { [string]$_.text }) -join ' ')
+    $jk = ''; $jx = $null
+    if (-not $trig) { $jx = Find-VaultItem $allText; if ($jx) { $jk = 'wdctx' } }
+    else { $pr = Get-PrRef $allText; if ($pr -and $allText -match '(?i)\b(review|look|check|approve|go through|feedback|comments?)\b') { $jk = 'review'; $jx = $pr } }
+    if ($jk -and (Test-AutoJobBudget)) {
+      $first = ([string]$pu.name).Split(' ')[0]
+      $chk = Get-EpTimeline ([pscustomobject]@{ src = $src; dm = $dm; thread_ts = $c.reply_thread })
+      if ($chk | Where-Object { (TsNum $_.ts) -gt $g -and $_.user -eq $Krishna -and $_.text -notmatch $MarkerRx }) { Log "Krishna replied meanwhile; $key aborted."; return }
+      Add-DmReaction $dm $pm[-1].ts 'eyes'
+      $onIt = if ($jk -eq 'review') { "Ok $first, I'm reviewing PR #$($jx.id) now and will share the comments on the PR." } else { "Noted $first, I'm looking into this now and will reply here once it's sorted." }
+      $entry.type = 'JOB'; $entry.asked = $(if ($jk -eq 'review') { "Asked for a review of PR #$($jx.id)" } else { "wd-context $($jx.type) $($jx.qid) on $($jx.ticket)" })
+      $entry.sent_ts = Send-Reply $dm $partner (@($Disclosure, $onIt) -join "`n") $entry.thread_ts $entry.via
+      $state.convos[$dm] = @{ at = $now; partner = $partner }
+      $entry.permalink = Get-Permalink $dm $pm[0].ts
+      $state.auto_jobs_day.n = [int]$state.auto_jobs_day.n + 1
+      $theirs = Hide-Secrets $allText; if ($theirs.Length -gt 500) { $theirs = $theirs.Substring(0, 500) + '…' }
+      Save-WithSummary $key $entry @(":eyes: *DM job started · $(if ($jk -eq 'review') { 'PR review' } else { 'wd-context item' })* · $(ConvertTo-Mrkdwn $pu.name) · $(IstTime $pm[0].ts) IST", "*Their message:*", (Format-Quote $theirs),
+        "*Sent:* _$(ConvertTo-Mrkdwn $onIt)_", "_The job posts each step in this thread. Reply ``stop`` to cancel. When it ends the person gets the result and a check mark, unless you have written in the chat by then._ · <$($entry.permalink)|open>")
+      $jid = New-ArJob $entry $key $jk "auto-started from a DM: $($entry.asked)" $entry.summary_ts @{ pr = $(if ($jk -eq 'review') { $jx } else { $null }); vault_item = $(if ($jk -eq 'wdctx') { @{ ticket = $jx.ticket; question = $jx.qid; type = $jx.type } } else { $null }); auto_started = $true }
+      $state.jobs[$jid].auto = $true; $state.jobs[$jid].dm = $dm; $state.jobs[$jid].partner = $partner; $state.jobs[$jid].msg_ts = [string]$pm[-1].ts; $state.jobs[$jid].reply_thread = [string]$entry.thread_ts
+      Save-State; Say "Started $jk job $jid for $($pu.name)"
+      return
+    }
+  }
   # wd-context question or bug list from a live-enabled person (Krishna, Prompt 11): acknowledge it, and tell Krishna so he can act.
   $ackable = (-not $trig -and -not $muted -and $policy -notin 'never', 'away-only', 'propose-only' -and $src -eq 'dm' -and $ar.mode_away -eq 'live' -and ($liveIds.Count -eq 0 -or $partner -in $liveIds))
   if ($ackable) {
     if (($now - (TsNum $pm[0].ts)) -lt $waitSec) { return }
-    if (-not $Shadow) { if (-not $script:awayNow) { $script:awayNow = Get-AwayNow }; if (-not $script:awayNow.away) { return } }   # only while he is away
+    if (-not $Shadow -and -not $immediate) { if (-not $script:awayNow) { $script:awayNow = Get-AwayNow }; if (-not $script:awayNow.away) { return } }   # only while he is away (not for a live person, Prompt 15)
     $first = ([string]$pu.name).Split(' ')[0]
     $entry.type = 'ACK'; $entry.asked = 'a wd-context question or bug list'
     if ($Shadow) { Say "[dry run] $($pu.name): would acknowledge a wd-context message"; return }
     $chk = Get-EpTimeline ([pscustomobject]@{ src = $src; dm = $dm; thread_ts = $c.reply_thread })
     if ($chk | Where-Object { (TsNum $_.ts) -gt (TsNum $pm[0].ts) -and $_.user -eq $Krishna }) { Log "Krishna replied meanwhile; $key aborted."; return }
-    $msg = @($Disclosure, "Noted, $first. Krishna has been informed and will look at it himself.", ('_ref {0}_' -f $key)) -join "`n"
+    $msg = @($Disclosure, "Noted, $first. Krishna has been informed and will look at it himself.") -join "`n"
     $entry.sent_ts = Send-Reply $dm $partner $msg $entry.thread_ts $entry.via
     $entry.proposed_text = Remove-Marker $msg
     $entry.permalink = Get-Permalink $dm $pm[0].ts
@@ -752,7 +902,7 @@ function Invoke-Episode($c) {
 
   # 4. Validate, compose, final guard, deliver or propose (reference §6).
   $type = [string]$d.type
-  if ($type -notin 'ANSWER', 'CONDITIONAL', 'REFERENCES', 'AWAY_ONLY', 'SILENT', 'GREETING') { $type = 'AWAY_ONLY' }
+  if ($type -notin 'ANSWER', 'CONDITIONAL', 'REFERENCES', 'AWAY_ONLY', 'SILENT', 'GREETING', 'NEEDS_KRISHNA') { $type = 'AWAY_ONLY' }
   if ($policy -in 'away-only', 'propose-only' -and $type -ne 'SILENT') { $type = 'AWAY_ONLY' }
   if ($policy -eq 'references-ok' -and $type -in 'ANSWER', 'CONDITIONAL') { $type = 'REFERENCES' }
   if ($risk.high -and $type -ne 'SILENT') { $type = 'AWAY_ONLY' }                                   # safety screen: only the away note
@@ -764,7 +914,7 @@ function Invoke-Episode($c) {
   # 4a. Timing (Krishna, Prompt 11): a correct answer or a greeting goes out at once. Anything else (a hint, a reference, "he will get back to you")
   # waits until the question is dm_due_minutes (15) old AND Krishna is away everywhere; the decision is kept so the reasoner is not called twice.
   # Not for a suggestion in his own thread (nothing is sent) nor for a live conversation (no waiting once it has started).
-  if ($type -notin 'ANSWER', 'GREETING', 'SILENT' -and $src -ne 'thread' -and -not $convo) {
+  if ($type -notin 'ANSWER', 'GREETING', 'SILENT', 'NEEDS_KRISHNA' -and $src -ne 'thread' -and -not $convo -and -not $immediate) {
     if (-not $Shadow) { $state.deferred[$key] = @{ last_ts = [string]$pm[-1].ts; decision = ($d | ConvertTo-Json -Depth 8 -Compress); at = $now }; Save-State }
     if (-not $due) { if ($Shadow) { Say "[dry run] $($pu.name): $type would wait until the question is $([int]($waitSec / 60)) min old and Krishna is away" }; return }
     if (-not $script:awayNow) { $script:awayNow = Get-AwayNow }
@@ -773,7 +923,7 @@ function Invoke-Episode($c) {
 
   # 4b. Private research: held for Krishna, never part of what is sent without `share`.
   $exact = ''; $rsources = @(); $rnotes = ''; $rstatus = ''
-  $wantsResearch = [bool]$d.needs_research -and $type -ne 'SILENT' -and -not $risk.high -and [bool](Cfg 'research_enabled' $true)
+  $wantsResearch = [bool]$d.needs_research -and $type -notin 'SILENT', 'NEEDS_KRISHNA' -and -not $risk.high -and [bool](Cfg 'research_enabled' $true)
   if ($wantsResearch) {
     $dayKey = Get-Date -Format 'yyyy-MM-dd'
     if (-not $state.research_day -or $state.research_day.date -ne $dayKey) { $state.research_day = @{ date = $dayKey; n = 0 } }
@@ -825,15 +975,19 @@ function Invoke-Episode($c) {
 
   $hasAnswer = [bool]($type -in 'ANSWER', 'CONDITIONAL', 'REFERENCES' -and $body)
   $standing  = [bool]($type -eq 'AWAY_ONLY' -and $body)                              # Krishna's own standing line from exceptions.md, e.g. night support
-  $marker   = if ($src -in 'mention', 'thread') { '' } else { '_ref {0}_' -f $key }   # no marker text in a public channel
+  $marker   = ''   # Prompt 16 (file): no "_ref ..." text in any message; the label line identifies the assistant (see $MarkerRx)
   $awayLine = ("$greet Krishna is $awayReason.").Trim()
   $bodyLine = @(); if ($hasAnswer -or $standing) { $bodyLine = @($body) }
   $standLine = @(); if ($standing) { $standLine = @($body) }
-  $full     = @(@($Disclosure, $awayLine) + $bodyLine + @($Closing, $marker) | Where-Object { $_ })
+  # Prompt 16 (file): with nothing else to say the away note is ONE short line: "Hi Sarthak bhai, Krishna is on another call right now. He'll get back to you himself."
+  # Prompt 17 (file): when the body already says Krishna will get back to them, the closing line is dropped (it said the same thing twice).
+  $closeLine = if (@($bodyLine | Where-Object { [string]$_ -match "(?i)get back to you|reply to you|respond to you|will be in touch" }).Count) { @() } else { @($Closing) }
+  $full     = if ($bodyLine.Count) { @(@($Disclosure, $awayLine) + $bodyLine + $closeLine | Where-Object { $_ }) } else { @($Disclosure, "$awayLine $Closing") }
   # Prompt 10: when the answer is known, just answer (no "he'll get back to you"); a greeting is greeted back. Everything else keeps the away note.
   if ($type -eq 'ANSWER' -and $hasAnswer) { $full = @(@($Disclosure, ("$greet $body").Trim(), $marker) | Where-Object { $_ }) }
   if ($type -eq 'GREETING') { $full = @(@($Disclosure, $(if ($greet) { $greet.TrimEnd(',') + '!' } else { 'Hi!' }), $marker) | Where-Object { $_ }) }
-  $awayOnly = @(@($Disclosure, $awayLine) + $standLine + @($Closing, $marker) | Where-Object { $_ })
+  $closeStand = if (@($standLine | Where-Object { [string]$_ -match "(?i)get back to you|reply to you|respond to you|will be in touch" }).Count) { @() } else { @($Closing) }
+  $awayOnly = if ($standLine.Count) { @(@($Disclosure, $awayLine) + $standLine + $closeStand | Where-Object { $_ }) } else { @($Disclosure, "$awayLine $Closing") }
   $followUp = @(@($Disclosure, $body, $marker) | Where-Object { $_ })
   if ($exact) { $entry.exact_msg = (@($Disclosure, $exact, $marker) | Where-Object { $_ }) -join "`n" }
 
@@ -848,8 +1002,9 @@ function Invoke-Episode($c) {
   # Prompt 11, a thread Krishna started: the suggestion is written as him, not as an away note; it is only ever shown to him.
   if ($src -eq 'thread' -and $type -ne 'SILENT') { $full = @(("$greet $body").Trim() | Where-Object { $_ }); $hasAnswer = [bool]$body }
   $mentionHold = ($src -in 'mention', 'thread')   # Prompt 10: never reply in any channel; the proposal lives only in #my-daily-update
-  $plan = if ($type -eq 'SILENT') { 'none' } elseif ($policy -eq 'propose-only' -or $mentionHold) { 'hold-full' } else { Resolve-Delivery $hasAnswer $ar.mode_away $ar.mode_answer }
+  $plan = if ($type -in 'SILENT', 'NEEDS_KRISHNA') { 'none' } elseif ($policy -eq 'propose-only' -or $mentionHold) { 'hold-full' } else { Resolve-Delivery $hasAnswer $ar.mode_away $ar.mode_answer }
   $notLive = ($liveIds.Count -gt 0 -and $partner -notin $liveIds -and $plan -ne 'none')
+  if ($stale -and $plan -ne 'none') { $plan = 'hold-full' }                      # Prompt 14 (file): an old message is never answered automatically
   if ($notLive) { $plan = 'hold-full' }                                         # Prompt 11: live replies only for the enabled people
   $sentMsg = ''; $pending = ''
   switch ($plan) {
@@ -876,7 +1031,7 @@ function Invoke-Episode($c) {
   $entry.proposed_text = Remove-Marker $(if ($sentMsg) { $sentMsg } else { $pending })
   $entry.permalink = if ($c.permalink) { $c.permalink } else { Get-Permalink $dm $pm[0].ts $(if ($src -eq 'app') { $Bot } else { $Usr }) }
 
-  $headline = if ($src -eq 'thread') { 'suggested answer, nothing posted' } else { switch ($plan) { 'send-full' { 'sent' } 'send-away-hold-answer' { 'away note sent, answer proposed' } 'hold-full' { 'proposal, nothing sent' } default { 'no reply' } } }
+  $headline = if ($src -eq 'thread') { 'suggested answer, nothing posted' } else { switch ($plan) { 'send-full' { 'sent' } 'send-away-hold-answer' { 'away note sent, answer proposed' } 'hold-full' { 'proposal, nothing sent' } default { $(if ($type -eq 'NEEDS_KRISHNA') { 'no reply, needs you' } else { 'no reply' }) } } }
   $theirs = Hide-Secrets (($pm | ForEach-Object { [string]$_.text }) -join ' / ')
   if ($theirs.Length -gt 400) { $theirs = $theirs.Substring(0, 400) + '…' }
   $where = "$($c.where_label) · <$($entry.permalink)|open>"
@@ -888,9 +1043,11 @@ function Invoke-Episode($c) {
   if ($policy -eq 'propose-only') { $lines += '_Senior person: proposals only. It is never sent automatically, even when live; reply `send` if you want it sent._' }
   if ($src -eq 'mention') { $lines += '_Channel mention: I never reply in a channel. This is only a suggestion for you to post yourself if you want._' }
   if ($src -eq 'thread') { $lines += $(if ($pending) { '_A thread you started: I never post in a channel. This is only a suggested answer for you to post yourself if you want to._' } else { '_A thread you started: I have no answer I can stand behind, so this needs you. Nothing was posted._' }) }
+  if ($type -eq 'NEEDS_KRISHNA') { $lines += ':rotating_light: *Needs you:* a work request I cannot do myself. I sent nothing; the message is quoted above.' }
   if ($escalated) { $lines += ':rotating_light: *Needs you:* I could not fully answer this live, so I told them you will get back to them.' }
   if ($convo -and -not $escalated -and $sentMsg) { $lines += '_Live conversation: they wrote again after my last reply, so I answered at once (no 15-minute wait)._' }
   if ($pending) { $lines += @($(if ($mentionHold) { '*Suggested reply (never sent from here):*' } else { '*Proposed formal reply (not sent). Reply `send` to deliver it:*' }), (Format-Quote (Remove-Marker $pending))) }
+  if ($stale -and $sentMsg -eq '' -and $pending) { $lines += "_Older than $([int](Cfg 'live_max_age_minutes' 360) / 60) hours: not answered automatically, so it stays a proposal._" }
   if ($notLive -and ($ar.mode_away -eq 'live' -or $ar.mode_answer -eq 'live')) { $lines += '_Live replies are on only for a short list of people; this one stays a proposal._' }
   if ($astatus) { $lines += "*Technical analysis:* $astatus" }
   if ($svStatus) { $lines += "*Slack check:* $svStatus" }
@@ -910,9 +1067,12 @@ function Invoke-Episode($c) {
 }
 
 # One wrap-up per conversation once it has gone quiet (reference §9): what happened and what is left for Krishna.
+# Prompt 15: a person on live_user_ids gets the wrap-up (with the conversation itself) once the chat has been quiet live_wrapup_quiet_minutes (20), not 180.
+function Test-LivePerson($partner) { $ids = @($config.live_user_ids | Where-Object { $_ }); [bool]($ar.mode_away -eq 'live' -and $(if ($ids.Count) { $partner -in $ids } else { [bool](Cfg 'live_all_dms' $true) })) }
+function Get-WrapQuiet($ep) { if (Test-LivePerson $ep.partner) { 60 * [int](Cfg 'live_wrapup_quiet_minutes' 20) } else { 60 * [int](Cfg 'wrapup_quiet_minutes' 180) } }
 function Send-WrapUps {
-  $quiet = 60 * [int](Cfg 'wrapup_quiet_minutes' 180); $n = 0
-  $todo = @($state.handled.GetEnumerator() | Where-Object { $_.Value.type -and $_.Value.type -ne 'SILENT' -and -not $_.Value.convo -and -not $_.Value.wrap_ts -and ($now - [long]$_.Value.at) -gt $quiet -and ($now - [long]$_.Value.at) -lt 172800 } | Sort-Object { $_.Value.at })
+  $n = 0
+  $todo = @($state.handled.GetEnumerator() | Where-Object { $_.Value.type -and $_.Value.type -ne 'SILENT' -and -not $_.Value.convo -and -not $_.Value.wrap_ts -and ($now - [long]$_.Value.at) -gt (Get-WrapQuiet $_.Value) -and ($now - [long]$_.Value.at) -lt 172800 } | Sort-Object { $_.Value.at })
   foreach ($kv in $todo) {
     if ($n -ge 5) { break }
     $ep = $kv.Value
@@ -922,7 +1082,7 @@ function Send-WrapUps {
       $lane = @(Get-EpTimeline $ep | Where-Object { (& $laneOf $_) -eq $wantLane })
       if (-not $lane) { $ep.wrap_ts = 'none'; continue }
       $last = ($lane | Select-Object -Last 1)
-      if (($now - (TsNum $last.ts)) -lt $quiet) { continue }
+      if (($now - (TsNum $last.ts)) -lt (Get-WrapQuiet $ep)) { continue }
       $first = if ($ep.first_ts) { TsNum $ep.first_ts } else { 0 }
       $mine = if ($ep.src -eq 'app') { @($lane | Where-Object { ($_.bot_id -or $_.user -eq 'U0APDD2PYRX') -and (TsNum $_.ts) -gt $first }) }
               else { @($lane | Where-Object { $_.user -eq $Krishna -and $_.text -notmatch $MarkerRx -and (TsNum $_.ts) -gt $first }) }
@@ -937,6 +1097,13 @@ function Send-WrapUps {
       else { $status = 'no reply was sent'; $action = 'answer it yourself if it still matters' }
       $lines = @(":clipboard: *Wrap-up · $(ConvertTo-Mrkdwn $ep.partner_name)* · $(if ($ep.src -in 'mention', 'thread') { '#' + $ep.chan_name } elseif ($ep.src -eq 'app') { 'KrishnaAiGen app' } else { 'DM' }) · quiet since $(IstTime $last.ts) IST",
                  "*Asked:* $(ConvertTo-Mrkdwn $ep.asked)", "*Status:* $status", "*Your action:* $action · <$($ep.permalink)|open>")
+      if ((Test-LivePerson $ep.partner) -and $ep.src -in 'dm', 'app') {   # the conversation itself, newest last (Prompt 15)
+        $lines += '*Conversation:*'
+        foreach ($m in @($lane | Where-Object { (TsNum $_.ts) -ge $first } | Select-Object -Last 14)) {
+          $who = if ($m.user -eq $ep.partner) { ([string]$ep.partner_name).Split(' ')[0] } elseif ($m.bot_id -or $m.user -eq 'U0APDD2PYRX' -or ($m.user -eq $Krishna -and $m.text -match $MarkerRx)) { 'assistant' } else { 'Krishna' }
+          $lines += "• $(IstTime $m.ts) · ${who}: $(ConvertTo-Mrkdwn (Get-Clip (Hide-Secrets ([string]$m.text -replace $MarkerRx, '')) 220))"
+        }
+      }
       $ep.wrap_ts = Send-Summary $lines; $n++
     } catch { Log "Wrap-up for $($kv.Key) failed: $_" }
   }
@@ -957,7 +1124,7 @@ function Get-WebPushBranch([string]$text) {
   if ($text -match '(?i)web job pushed[^\r\n]*?branch\W+([A-Za-z0-9][A-Za-z0-9_./-]*)') { $b = $Matches[1]; if ($b -notin 'master', 'develop', 'main') { return $b } }
   ''
 }
-function New-ArJob($ep, $key, [string]$kind, [string]$cmd, $threadTs) {
+function New-ArJob($ep, $key, [string]$kind, [string]$cmd, $threadTs, $extra = $null) {
   $id = 'J-{0}-{1}' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $kind
   $dir = Join-Path $Store "jobs\$id"; New-Item -ItemType Directory -Force $dir | Out-Null
   $theirs = @()
@@ -970,8 +1137,8 @@ function New-ArJob($ep, $key, [string]$kind, [string]$cmd, $threadTs) {
   $keys = @(([regex]::Matches($all, '(?i)\bUD[-_ ]?(\d{4,6})\b') | ForEach-Object { "UD-$($_.Groups[1].Value)" }) | Select-Object -Unique -First 8)
   $webBranch = if ($kind -eq 'ship') { Get-WebPushBranch $cmd } else { '' }
   [ordered]@{ id = $id; kind = $kind; created_ist = (IstTime $now); krishna_command = $cmd; partner_name = $ep.partner_name; asked = [string]$ep.asked
-              their_messages = $theirs; ticket_keys = $keys; slack_permalink = [string]$ep.permalink; web_branch = $webBranch } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $dir 'request.json') -Encoding utf8
-  $tpl = Get-Content (Join-Path $SkillDir $(switch ($kind) { 'fix' { 'job-prompt-fix.md' } 'ship' { 'job-prompt-ship.md' } default { 'job-prompt-analysis.md' } })) -Raw
+              their_messages = $theirs; ticket_keys = $keys; slack_permalink = [string]$ep.permalink; web_branch = $webBranch; extra = $extra } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $dir 'request.json') -Encoding utf8
+  $tpl = Get-Content (Join-Path $SkillDir $(switch ($kind) { 'fix' { 'job-prompt-fix.md' } 'ship' { 'job-prompt-ship.md' } 'review' { 'job-prompt-review.md' } 'wdctx' { 'job-prompt-wdctx.md' } default { 'job-prompt-analysis.md' } })) -Raw
   $tpl.Replace('{{JOBDIR}}', $dir).Replace('{{STATUS_SCRIPT}}', (Join-Path $PSScriptRoot 'Write-JobStatus.ps1')).Replace('{{BASE_BRANCH}}', [string](Cfg 'job_base_branch' 'develop')) |
     Set-Content (Join-Path $dir 'prompt.md') -Encoding utf8
   $state.jobs[$id] = @{ id = $id; key = $key; kind = $kind; status = 'queued'; thread_ts = [string]$threadTs; created = $now; started = 0; pid = 0; offset = 0; dir = $dir; partner_name = [string]$ep.partner_name }
@@ -986,7 +1153,7 @@ function Update-ArJobs {
   $clean = { param($t, $n) ConvertTo-Mrkdwn (Hide-Secrets (Get-Clip $t $n)) }
   foreach ($j in @($state.jobs.Values | Sort-Object { $_.created })) {
     if ($j.status -notin 'queued', 'running') { continue }
-    $label = "$(switch ($j.kind) { 'fix' { 'Fix' } 'ship' { 'Ship' } default { 'Analysis' } }) job · $(ConvertTo-Mrkdwn $j.partner_name)"
+    $label = "$(switch ($j.kind) { 'fix' { 'Fix' } 'ship' { 'Ship' } 'review' { 'PR review' } 'wdctx' { 'wd-context' } default { 'Analysis' } }) job · $(ConvertTo-Mrkdwn $j.partner_name)"
     $post = { param($text) try { Send-Summary @($text) $j.thread_ts | Out-Null } catch { Log "job post failed: $_" } }
     if ($j.status -eq 'queued') {
       if (-not [bool](Cfg 'jobs_enabled' $true)) { continue }
@@ -1010,10 +1177,10 @@ function Update-ArJobs {
         $msg = @("$icon *$label · $title*")
         if ($o.note) { $msg += (& $clean ([string]$o.note) 700) }
         if ($o.stage -notin 'finished', 'failed') { $msg += "*Next step:* $(if ($o.next) { & $clean ([string]$o.next) 200 } else { 'none, unless you say otherwise' })" }
-        if ($o.reply) { $msg += @('*Draft reply (deliver it with `send: <text>`):*', (Format-Quote (Hide-Secrets (Get-Clip ([string]$o.reply) 600)))) }
+        if ($o.reply) { $j.reply = [string]$o.reply; $msg += @($(if ($j.auto) { '*Reply for the colleague (sent when the job ends, if you have not written in the chat):*' } else { '*Draft reply (deliver it with `send: <text>`):*' }), (Format-Quote (Hide-Secrets (Get-Clip ([string]$o.reply) 600)))) }
         if ($o.refs) { $msg += "_Refs: $(& $clean ([string]$o.refs) 300)_" }
         & $post ($msg -join "`n")
-        if ($o.stage -eq 'finished') { $j.status = 'done'; $ended = $true }
+        if ($o.stage -eq 'finished') { $j.status = 'done'; $ended = $true; if ($j.auto -and -not $j.done_sent) { Complete-AutoJob $j } }
         if ($o.stage -eq 'failed') { $j.status = 'failed'; $ended = $true }
       }
       $j.offset = $lines.Count
@@ -1035,6 +1202,23 @@ $lockPid = if (Test-Path $lock) { [int]((Get-Content $lock -ErrorAction Silently
 $lockLive = $lockPid -gt 0 -and [bool](Get-Process -Id $lockPid -ErrorAction SilentlyContinue)
 if ((Test-Path $lock) -and $lockLive -and ((Get-Date) - (Get-Item $lock).LastWriteTime).TotalMinutes -lt 50) { Log 'Previous cycle still running; skip.'; exit 0 }
 Set-Content $lock $PID
+# Prompt 15 (file): a sleeping PC freezes this cycle and every Claude job. Hold the PC awake while this cycle runs, and make sure the
+# long-lived KeepAwake.ps1 holder is running (it covers jobs, live conversations and Claude sessions between cycles).
+function Start-KeepAwake {
+  if (-not [bool](Cfg 'keepawake_enabled' $true) -or $Shadow) { return }
+  try {
+    if (-not ('Ar.Power' -as [type])) { Add-Type -Namespace Ar -Name Power -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint f);' }
+    [void][Ar.Power]::SetThreadExecutionState([uint32]2147483649)   # ES_CONTINUOUS | ES_SYSTEM_REQUIRED, released when this process exits
+    $kp = Join-Path $Store 'keepawake.pid'; $holder = 0; if (Test-Path $kp) { $holder = [int]((Get-Content $kp -ErrorAction SilentlyContinue | Select-Object -First 1) -as [int]) }
+    if ($holder -gt 0 -and (Get-Process -Id $holder -ErrorAction SilentlyContinue)) { return }
+    $ka = Join-Path $PSScriptRoot 'KeepAwake.ps1'
+    if ($env:SLACK_AR_KEEPAWAKE_DRY) { Log 'keep-awake: holder not running, would start it (dry)'; return }
+    $pw = (Get-Command pwsh -ErrorAction Stop).Source
+    Start-Process -FilePath $pw -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $ka, '-Store', $Store) -WindowStyle Hidden | Out-Null
+    Log 'keep-awake: holder started'
+  } catch { Log "keep-awake: not started: $_" }
+}
+Start-KeepAwake
 try {
   $ar = Get-ArState $config.state_message_ts
   if ($Runner -eq 'vm' -and $ar.runner -eq 'local' -and ($now - [long]$ar.heartbeat) -lt 1800) { Log 'Local runner is active; vm stands by.'; return }
@@ -1063,6 +1247,7 @@ try {
           }
           Log "Web session note handled: $(Get-Clip $cmd 80)"; continue
         }
+        Add-AckReaction $m.ts
         if (-not $th.key) {
           if ($cmd -match '^(?i)help\??$') { $result = $HelpState }
           else {
@@ -1139,6 +1324,12 @@ try {
 
   if (-not $Shadow) { try { Update-ArJobs } catch { Log "jobs: $_" } }   # jobs and their progress reports continue even while auto-replies are paused
 
+  # Prompt 14: live_user_ids only RESTRICTS who gets live replies once a mode is live; with both modes shadow nothing is sent to anyone. Say so (once a day) instead of staying silent.
+  if (@($config.live_user_ids | Where-Object { $_ }).Count -and $ar.mode_away -ne 'live' -and $ar.mode_answer -ne 'live' -and (-not $state.live_warn_at -or ($now - [long]$state.live_warn_at) -gt 86400)) {
+    $state.live_warn_at = $now; Save-State
+    Log 'live_user_ids is set but both modes are shadow: nothing is sent.'
+    Send-KrishnaAlert 'live_user_ids is set but both modes are still `shadow`, so nothing is sent to those people. Reply `live` and `answers live` in the AR-STATE thread (or run -Mode live).' $state
+  }
   if (Test-Paused $ar $now) {
     Log "Paused ($($ar.paused))."
     $ar.heartbeat = $now; $ar.runner = $Runner; Set-ArState $config.state_message_ts $ar
@@ -1206,6 +1397,8 @@ try {
         $after = @($laneTl | Where-Object { (TsNum $_.ts) -gt $g })
         $mk = @($after | Where-Object { $_.user -eq $Krishna -and $_.text -match $MarkerRx } | Select-Object -Last 1)
         $isConvo = $false
+        # Prompt 15: Krishna is in this chat (he wrote in the lane, or reacted, recently): a live person is no longer answered for him.
+        if (-not $mk -and $g -gt 0 -and (Test-LiveImmediate $partner 'dm') -and ($now - $g) -lt 60 * [int](Cfg 'takeover_hold_minutes' 180)) { Log "DM $dm lane ${laneName}: Krishna took over $([int](($now - $g) / 60)) min ago; no reply sent for him."; continue }
         if ($mk) {
           # Already auto-replied. Within the window, a live-enabled person's new messages are a real-time conversation (Prompt 11); otherwise it waits for Krishna.
           if (-not ($convoOn -and ($liveIds.Count -eq 0 -or $partner -in $liveIds) -and ($now - (TsNum $mk[0].ts)) -lt 60 * [int](Cfg 'convo_window_minutes' 180))) { Log "DM $dm lane ${laneName}: already auto-replied; not a live conversation (live mode $convoOn, person live $($liveIds.Count -eq 0 -or $partner -in $liveIds))."; continue }

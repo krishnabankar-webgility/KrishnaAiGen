@@ -279,18 +279,25 @@ an estimate someone actually asked for). The rule:
   just one combined number.
 - **Analysis is ONE figure for the whole issue, on top of all phases — never split by phase.**
   **QA is also ONE separate figure** (Krishna, UD-33880 Prompt 2, 2026-11-09 — supersedes the
-  UD-33709 "Dev + QA inside each phase" format). Only **Dev** is broken down, into work-area
-  parts each with its own SP (`≤ 8`), when Dev is above 8. Add one line saying the breakdown is
-  for estimation only and the implementation is done together in one go.
+  UD-33709 "Dev + QA inside each phase" format). Only **Dev** is broken down when it is above 8,
+  and it is broken into **phases, filled in order** (Krishna, UD-34007 Prompt 6, 2026-11-25):
+  **Phase 1 takes up to 8 SP of the Dev work, the rest goes to Phase 2 (up to 8), anything still
+  left goes to Phase 3**, and so on. Label them `Dev Phase 1`, `Dev Phase 2`, ... with the scope
+  each covers; never split Dev into several small equal parts (UD-34007 Prompt 5 split Dev 20
+  into 4 × 5 by work area and was rejected). Only the last phase may be below 8, rounded up to
+  the next Fibonacci value. Add one line saying the phases are for estimation only and the
+  implementation is done together in one go.
+- **This applies to every estimate, including the plan md and chat, and to side estimates**
+  (separate stories, limitations): Story Points only, never hours.
 - **The posted total must equal the total shown in chat** — re-add the figures before posting;
   never change the scope or numbers between the chat draft and the Jira comment (UD-33880: chat
   said 21, the comment said 27, and the chat draft itself added up to 24).
 - **Keep it short and table/point-formatted** — this is a scannable estimate, not a design doc.
 
-**Worked example:** Dev alone is honestly a 13 (too large for one figure) → split Dev into
-"Dev — Phase 1" (5) and "Dev — Phase 2" (5) → each is ≤ 8, so both stand. If "Dev — Phase 2" was
-itself still too large at, say, an honest 13, split it again into two more parts, each rated
-≤ 8, and so on.
+**Worked example:** Dev alone is honestly a 13 → "Dev Phase 1" takes 8 of it and "Dev Phase 2"
+takes the rest (5). Dev honestly 20 → Phase 1: 8, Phase 2: 8, Phase 3: the remaining 4 rounded up
+to 5 (Dev = 21). Group the work so each phase's scope is a coherent chunk (e.g. storage + download
+in Phase 1), but the figures follow the fill order, not the work areas.
 
 Report format, anywhere this rule applies (in a Jira comment, in chat, or both):
 
@@ -301,14 +308,15 @@ Effort Estimate (Story Points, complexity-based, Fibonacci)
 - QA: <n>
 - Combined: <sum>
 
-If Dev is above 8, keep Analysis and QA as single figures and break Dev down (each part <= 8):
+If Dev is above 8, keep Analysis and QA as single figures and fill Dev phases in order (each <= 8):
 - Analysis: <n>
 - QA: <n>
 - Dev: <sum>
-  - Dev 1 (<scope>): <n>
-  - Dev 2 (<scope>): <n>
+  - Dev Phase 1 (<scope>): 8
+  - Dev Phase 2 (<scope>): 8      (only if work is left after Phase 1)
+  - Dev Phase 3 (<scope>): <rest> (only if work is left after Phase 2; Fibonacci)
 - Combined: Analysis + QA + Dev
-_The Dev breakdown is for estimation only; implementation is done together in one go._
+_The phases are for estimation only; implementation is done together in one go._
 ```
 
 If nothing in the estimate crossed 8, the phase breakdown is unnecessary — just report the three

@@ -17,6 +17,24 @@ You never send Slack messages as Krishna yourself.
 ## Mandatory first step
 Load the **`slack-auto-reply`** skill with the Skill tool and read its `reference.md`.
 
+## Known trap: "enabled for Rajat and Sarthak" is not the same as live
+`live_user_ids` in `config.json` only limits who gets live replies. The AR-STATE modes decide whether anything is sent. When Krishna says "enable it for X", set the list **and** make sure `-Status` shows `mode_away=live | mode_answer=live` (switch with `-Mode live` only on his word). Verify with `-Status` before saying it is on. See `reference.md` §4.10.
+
+## Live people (Prompt 15)
+Rajat Lodhi, Sarthak Gupta and Prashant Lowanshi are on `live_user_ids` with `live_reply_immediately`: answered at once, no away gate. Krishna writing in or reacting to their chat stops it for 180 minutes, and a wrap-up with the conversation goes to #my-daily-update 20 minutes after it goes quiet. To add or remove someone: edit `live_user_ids` and the person's persona row, then check `-Status`. See `reference.md` §4.11.
+
+## Everyone live, seen gate, jobs from a DM (Prompt 14 of the prompts file)
+All DM people are answered after 30 s of quiet unless Krishna has seen the message (`live_all_dms`, `seen_gate_enabled`); channels and groups stay suggestions. `NEEDS_KRISHNA` = a work request the assistant cannot do: no reply, only a ping. `auto_jobs_enabled` lets a PR-review ask or a wd-context item start a PC job (`review` / `wdctx`). See `reference.md` §4.12-§4.13; switch any of these off in `config.json`.
+
+## Sleep and keep-awake
+The PC must be awake for anything to run. `scripts/slack-auto-reply/KeepAwake.ps1` (started by the runner) holds it awake only while a job, a live conversation, a cycle or a Claude session is working; `-Status` / `-Probe` / `-Stop`; config `keepawake_*`. See `reference.md` §4.14.
+
+## Runbook
+The high-level picture and Krishna's step-by-step checklist (power settings, seen gate, sleep-proof options) are in `docs/setup-slack-auto-reply.md` "What we built and what you do, step by step". Away notes carry no ref text and are one line; KrishnaAiGen edits stay on `Krishna_Dev`, local.
+
+## Prompt 17
+Only Nagesh, Nitin and Renuka are propose-only (persona.md). Keep-awake holds the PC, not the screen. The VM runner is set up with `scripts/slack-auto-reply/Setup-VmRunner.ps1` (see `docs/setup-slack-auto-reply.md` "Prompt 17"); the Claude login on the VM is the one step only Krishna can do.
+
 ## Requests and what to run (pwsh, from any directory)
 | Request | Command |
 |---|---|

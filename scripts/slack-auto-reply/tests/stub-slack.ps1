@@ -89,6 +89,16 @@ while ($l.IsListening) {
       'conversations.list' { Save $s; Send $ctx @{ ok = $true; channels = @($s.app_ims) } }
       'users.profile.get' { Save $s; Send $ctx @{ ok = $true; profile = $s.krishna_status } }
       'users.getPresence' { Save $s; Send $ctx @{ ok = $true; presence = $(if ($s.krishna_presence) { $s.krishna_presence } else { 'away' }) } }
+      'reactions.add' {
+        if ($s.fail_reactions) { Save $s; Send $ctx @{ ok = $false; error = 'missing_scope' }; break }
+        $s.reactions = @(@($s.reactions) + @(@{ channel = [string]$a.channel; ts = [string]$a.timestamp; name = [string]$a.name; token = $kind }))
+        Save $s; Send $ctx @{ ok = $true }
+      }
+      'conversations.info' {
+        if ($s.no_read_marker) { Save $s; Send $ctx @{ ok = $false; error = 'channel_not_found' }; break }
+        $lr = '0'; if ($s.last_read -and $s.last_read.ContainsKey([string]$a.channel)) { $lr = [string]$s.last_read[[string]$a.channel] }
+        Save $s; Send $ctx @{ ok = $true; channel = @{ id = [string]$a.channel; last_read = $lr } }
+      }
       'chat.getPermalink' { Save $s; Send $ctx @{ ok = $true; permalink = "https://webgility.slack.com/archives/$($a.channel)/p$(([string]$a.message_ts) -replace '\.', '')" } }
       'conversations.open' { Save $s; Send $ctx @{ ok = $true; channel = @{ id = 'DBOTTEST1' } } }
       'chat.postMessage' {
