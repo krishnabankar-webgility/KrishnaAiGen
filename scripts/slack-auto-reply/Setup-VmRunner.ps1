@@ -12,6 +12,8 @@
                   alive (its heartbeat in AR-STATE is fresh), so nothing is sent twice.
   -Step Workspace git, the same C:\WG-Agentic folders and repo clones as the laptop, KrishnaAiGen plugins, Claude settings and the env vars the jobs need;
                   the VM task then runs the runner from the KrishnaAiGen clone and PR-review / wd-context / fix jobs are on
+  -Step Mcp       the local MCP servers: .mcp-servers (incl. your uncommitted ones) + wg-ai-workspace\.env with the SQL host rewritten, npm install, .mcp.json via sync-workspace
+  -Step Database  SQL Server Express (instance SQLEXPRESS, same sa password) and a restore of your local UnifyDB
   -Step Cutover   stop the laptop task, copy state.json to the VM and let the VM take over (laptop stays configured, only disabled)
   -Step Rollback  disable the VM task, enable the laptop task again
 
@@ -19,7 +21,7 @@
   Check shows "claude login: NOT done" until then, and the VM runner answers nothing that needs the reasoner.
 #>
 param(
-  [ValidateSet('Check', 'Install', 'Deploy', 'Workspace', 'Cutover', 'Rollback')] [string]$Step = 'Check',
+  [ValidateSet('Check', 'Install', 'Deploy', 'Workspace', 'Mcp', 'Database', 'Cutover', 'Rollback')] [string]$Step = 'Check',
   [string]$VmIp = '192.168.0.141'
 )
 $ErrorActionPreference = 'Stop'
@@ -155,6 +157,51 @@ switch ($Step) {
       Set-ScheduledTask -InputObject $t -User $env:USERNAME -Password $pw | Out-Null
       'VM config: jobs, analysis and research on; repos at C:\WG-Agentic\...'
     } @($pw)
+  }
+  'Mcp' {
+    $stage = Join-Path $env:TEMP 'ar-mcp-stage'; if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    robocopy 'C:\WG-Agentic\wg-ai-workspace\.mcp-servers' "$stage\.mcp-servers" /E /XD node_modules /NFL /NDL /NJH /NJS /NP | Out-Null
+    $vmHost = On-Vm { $env:COMPUTERNAME }
+    $envText = (Get-Content 'C:\WG-Agentic\wg-ai-workspace\.env' -Raw) -replace [regex]::Escape('WGIN-NTB-276\SQLEXPRESS'), "$vmHost\SQLEXPRESS" -replace 'CIS_DB_VM_HOST=.*', 'CIS_DB_VM_HOST=localhost'
+    On-Vm { Remove-Item 'C:\WG-Agentic\wg-ai-workspace\.mcp-servers' -Recurse -Force -ErrorAction SilentlyContinue }
+    Copy-Item "$stage\.mcp-servers" 'C:\WG-Agentic\wg-ai-workspace\.mcp-servers' -ToSession $s -Recurse -Force
+    On-Vm { param($t) $t | Set-Content 'C:\WG-Agentic\wg-ai-workspace\.env' -Encoding UTF8 -NoNewline } @($envText)
+    On-Vm {
+      $env:Path += ';C:\Program Files\nodejs'
+      foreach ($d in Get-ChildItem 'C:\WG-Agentic\wg-ai-workspace\.mcp-servers' -Directory) {
+        if (Test-Path "$($d.FullName)\package.json") {
+          Push-Location $d.FullName; $o = & 'C:\Program Files\nodejs\npm.cmd' install --no-audit --no-fund --silent 2>&1 | Out-String; Pop-Location
+          "$($d.Name): " + $(if (Test-Path "$($d.FullName)\node_modules") { 'npm install ok' } else { 'npm FAILED ' + $o.Substring(0, [Math]::Min(200, $o.Length)) })
+        }
+      }
+    }
+    Copy-Item 'C:\WG-Agentic\KrishnaAiGen\.claude\scripts\sync-workspace.ps1' 'C:\WG-Agentic\KrishnaAiGen\.claude\scripts\sync-workspace.ps1' -ToSession $s -Force -ErrorAction SilentlyContinue
+    On-Vm { & 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -File 'C:\WG-Agentic\KrishnaAiGen\.claude\scripts\sync-workspace.ps1' 2>&1 | Select-Object -Last 4 | Out-String }
+  }
+  'Database' {
+    $sa = ((Get-Content 'C:\WG-Agentic\wg-ai-workspace\.env' | Where-Object { $_ -match '^MSSQL_CONNECTION_STRING=' }) -replace '.*Password=([^;]+).*', '$1')
+    On-Vm {
+      param($sa)
+      if (-not (Get-Service 'MSSQL$SQLEXPRESS' -ErrorAction SilentlyContinue)) {
+        $ProgressPreference = 'SilentlyContinue'; $d = "$env:TEMP\sqlx"; New-Item -ItemType Directory -Force $d | Out-Null
+        Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2216019' -OutFile "$d\ssei.exe" -UseBasicParsing
+        Start-Process "$d\ssei.exe" -ArgumentList "/ACTION=Download /MEDIAPATH=$d /MEDIATYPE=Core /QUIET" -Wait
+        $media = Get-ChildItem $d -Filter 'SQLEXPR_x64*.exe' | Select-Object -First 1
+        Start-Process $media.FullName -ArgumentList "/Q /X:$d\ex" -Wait
+        $a = "/Q /ACTION=Install /IACCEPTSQLSERVERLICENSETERMS /SKIPRULES=RebootRequiredCheck /FEATURES=SQLEngine /INSTANCENAME=SQLEXPRESS /SECURITYMODE=SQL /SAPWD=`"$sa`" /SQLSYSADMINACCOUNTS=`"BUILTIN\Administrators`" /TCPENABLED=1 /UPDATEENABLED=0"
+        $p = Start-Process "$d\ex\setup.exe" -ArgumentList $a -Wait -PassThru
+        "SQL Server Express install exit code $($p.ExitCode)"
+      } else { 'SQL Server Express already there' }
+    } @($sa)
+    $bak = 'C:\Program Files\Microsoft SQL Server\MSSQL16.SQLEXPRESS\MSSQL\Backup\UnifyDB_vm.bak'   # the instance's own backup folder (its service account can write there)
+    sqlcmd -S 'WGIN-NTB-276\SQLEXPRESS' -E -Q "BACKUP DATABASE [UnifyDB] TO DISK=N'$bak' WITH COPY_ONLY, INIT" | Out-Null
+    On-Vm { New-Item -ItemType Directory -Force 'C:\Backups' | Out-Null }
+    Copy-Item $bak 'C:\Backups\UnifyDB.bak' -ToSession $s -Force; Remove-Item $bak -Force
+    On-Vm {
+      $sql = "RESTORE DATABASE [UnifyDB] FROM DISK=N'C:\Backups\UnifyDB.bak' WITH REPLACE, MOVE N'UnifyDB' TO N'C:\Backups\UnifyDB.mdf', MOVE N'UnifyDB_log' TO N'C:\Backups\UnifyDB_log.ldf'"
+      $sqlcmd = (Get-ChildItem 'C:\Program Files\Microsoft SQL Server' -Recurse -Filter sqlcmd.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+      if ($sqlcmd) { & $sqlcmd -S 'localhost\SQLEXPRESS' -E -Q $sql 2>&1 | Select-Object -Last 3 | Out-String } else { 'sqlcmd not found on the VM' }
+    }
   }
   'Cutover' {
     Disable-ScheduledTask -TaskName 'Slack Auto-Reply' | Out-Null
