@@ -217,6 +217,7 @@ if ($Init) {
     keepawake_display        = $false   # $true keeps the screen on all the time the holder holds (also in the grace time)
     keepawake_display_while_working = $false  # Prompt 17: the screen follows the Windows screen-off setting even while work runs (the PC is held awake, not the screen); $true keeps the screen on while working
     keepawake_grace_minutes  = 60       # after the last work the PC stays awake this long; then released and the Windows sleep setting applies
+    reply_without_answer     = $false   # Prompt 18: $true brings back away notes, "passed this on" and wd-context acknowledgements (replies with no real answer)
     dm_react_enabled         = $true    # eyes / done reactions as Krishna in the person's DM (user scope reactions:write)
     ack_reaction_enabled     = $true    # react (bot, reactions:write) to a command of Krishna's once it was read (Prompt 13)
     ack_reaction             = 'eyes'
@@ -788,7 +789,8 @@ function Invoke-Episode($c) {
   $trig = @($pm | Where-Object { $_.text -notmatch $WdCtxRx })
   $waitSec = if ($convo -or $immediate) { 0 } else { switch ($src) { 'mention' { $mentionDueSec } 'thread' { 0 } 'app' { 0 } default { $dueSec } } }
   $due = [bool]$trig -and ($now - (TsNum $trig[0].ts)) -ge $waitSec
-  if ($immediate -and $src -eq 'dm' -and -not $Shadow -and (Test-KrishnaSeen $dm $pm[-1].ts)) { Log "DM $dm lane ${laneName}: Krishna has already seen it; not answering for him."; return }
+  # Prompt 18 (file): the seen check applies to EVERY DM path (a delayed away-note path used to skip it and answered Hitesh 3 h after Krishna had read his message).
+  if ($src -eq 'dm' -and -not $Shadow -and (Test-KrishnaSeen $dm $pm[-1].ts)) { Log "DM $dm lane ${laneName}: Krishna has already seen it; not answering for him."; return }
 
   $muted = $state.mutes[$partner] -and [long]$state.mutes[$partner] -gt $now
   $entry = @{ at = $now; dm = $dm; partner = $partner; partner_name = $pu.name; first_ts = $pm[0].ts; last_ts = $pm[-1].ts; permalink = ''
@@ -823,7 +825,7 @@ function Invoke-Episode($c) {
     }
   }
   # wd-context question or bug list from a live-enabled person (Krishna, Prompt 11): acknowledge it, and tell Krishna so he can act.
-  $ackable = (-not $trig -and -not $muted -and $policy -notin 'never', 'away-only', 'propose-only' -and $src -eq 'dm' -and $ar.mode_away -eq 'live' -and ($liveIds.Count -eq 0 -or $partner -in $liveIds))
+  $ackable = ([bool](Cfg 'reply_without_answer' $false) -and -not $trig -and -not $muted -and $policy -notin 'never', 'away-only', 'propose-only' -and $src -eq 'dm' -and $ar.mode_away -eq 'live' -and ($liveIds.Count -eq 0 -or $partner -in $liveIds))
   if ($ackable) {
     if (($now - (TsNum $pm[0].ts)) -lt $waitSec) { return }
     if (-not $Shadow -and -not $immediate) { if (-not $script:awayNow) { $script:awayNow = Get-AwayNow }; if (-not $script:awayNow.away) { return } }   # only while he is away (not for a live person, Prompt 15)
@@ -903,12 +905,12 @@ function Invoke-Episode($c) {
   # 4. Validate, compose, final guard, deliver or propose (reference §6).
   $type = [string]$d.type
   if ($type -notin 'ANSWER', 'CONDITIONAL', 'REFERENCES', 'AWAY_ONLY', 'SILENT', 'GREETING', 'NEEDS_KRISHNA') { $type = 'AWAY_ONLY' }
-  if ($policy -in 'away-only', 'propose-only' -and $type -ne 'SILENT') { $type = 'AWAY_ONLY' }
+  if ($policy -eq 'away-only' -and $type -notin 'SILENT', 'GREETING') { $type = 'AWAY_ONLY' }   # Prompt 18: propose-only people keep a real answer (shown to Krishna as a proposal)
   if ($policy -eq 'references-ok' -and $type -in 'ANSWER', 'CONDITIONAL') { $type = 'REFERENCES' }
   if ($risk.high -and $type -ne 'SILENT') { $type = 'AWAY_ONLY' }                                   # safety screen: only the away note
   $body = [string]$d.body
   if (-not (Test-SafeBody $body)) { Log "Body failed safety checks for $key; downgraded."; $body = ''; $type = 'AWAY_ONLY' }
-  if ($policy -in 'away-only', 'propose-only' -or $risk.high) { $body = '' }                          # PM, EM, leadership, away-only people and flagged messages get the bare away note
+  if ($policy -eq 'away-only' -or $risk.high) { $body = '' }                          # PM, EM, leadership, away-only people and flagged messages get the bare away note
   $greet = ([string]$d.greeting) -replace '[\r\n]', ' '; if ($greet.Length -gt 40 -or $greet -match '[<>*_`]') { $greet = '' }
 
   # 4a. Timing (Krishna, Prompt 11): a correct answer or a greeting goes out at once. Anything else (a hint, a reference, "he will get back to you")
@@ -981,19 +983,23 @@ function Invoke-Episode($c) {
   $standLine = @(); if ($standing) { $standLine = @($body) }
   # Prompt 16 (file): with nothing else to say the away note is ONE short line: "Hi Sarthak bhai, Krishna is on another call right now. He'll get back to you himself."
   # Prompt 17 (file): when the body already says Krishna will get back to them, the closing line is dropped (it said the same thing twice).
-  $closeLine = if (@($bodyLine | Where-Object { [string]$_ -match "(?i)get back to you|reply to you|respond to you|will be in touch" }).Count) { @() } else { @($Closing) }
+  $legacyNotes = [bool](Cfg 'reply_without_answer' $false)
+  $closeLine = if ($legacyNotes -and -not @($bodyLine | Where-Object { [string]$_ -match "(?i)get back to you|reply to you|respond to you|will be in touch" }).Count) { @($Closing) } else { @() }   # Prompt 18: a line with real content needs no generic closing (kept only in the legacy mode)
   $full     = if ($bodyLine.Count) { @(@($Disclosure, $awayLine) + $bodyLine + $closeLine | Where-Object { $_ }) } else { @($Disclosure, "$awayLine $Closing") }
   # Prompt 10: when the answer is known, just answer (no "he'll get back to you"); a greeting is greeted back. Everything else keeps the away note.
   if ($type -eq 'ANSWER' -and $hasAnswer) { $full = @(@($Disclosure, ("$greet $body").Trim(), $marker) | Where-Object { $_ }) }
   if ($type -eq 'GREETING') { $full = @(@($Disclosure, $(if ($greet) { $greet.TrimEnd(',') + '!' } else { 'Hi!' }), $marker) | Where-Object { $_ }) }
-  $closeStand = if (@($standLine | Where-Object { [string]$_ -match "(?i)get back to you|reply to you|respond to you|will be in touch" }).Count) { @() } else { @($Closing) }
+  # Prompt 18 (file): reply only when it helps: a real answer, a useful reference/hint, a greeting, or his own standing line. No answer = no reply (a summary tells him).
+  $helpful = [bool]($hasAnswer -or $type -eq 'GREETING' -or $standing)
+  $skipUnhelpful = (-not $helpful -and -not [bool](Cfg 'reply_without_answer' $false) -and $type -notin 'SILENT', 'NEEDS_KRISHNA')
+  $closeStand = if ($legacyNotes -and -not @($standLine | Where-Object { [string]$_ -match "(?i)get back to you|reply to you|respond to you|will be in touch" }).Count) { @($Closing) } else { @() }
   $awayOnly = if ($standLine.Count) { @(@($Disclosure, $awayLine) + $standLine + $closeStand | Where-Object { $_ }) } else { @($Disclosure, "$awayLine $Closing") }
   $followUp = @(@($Disclosure, $body, $marker) | Where-Object { $_ })
   if ($exact) { $entry.exact_msg = (@($Disclosure, $exact, $marker) | Where-Object { $_ }) -join "`n" }
 
   # Prompt 11, live conversation: answer like Krishna's assistant; what cannot be answered is passed on to him, said plainly, without repeating the away note.
   $escalated = $false
-  if ($convo -and $src -ne 'thread' -and $type -notin 'ANSWER', 'GREETING', 'SILENT') {
+  if ($convo -and $src -ne 'thread' -and $type -notin 'ANSWER', 'GREETING', 'SILENT' -and [bool](Cfg 'reply_without_answer' $false)) {
     $escalated = $true
     $passOn = "I've passed this on to Krishna. He'll get back to you himself."
     $full = @(@($Disclosure, $body, $passOn, $marker) | Where-Object { $_ })
@@ -1003,6 +1009,7 @@ function Invoke-Episode($c) {
   if ($src -eq 'thread' -and $type -ne 'SILENT') { $full = @(("$greet $body").Trim() | Where-Object { $_ }); $hasAnswer = [bool]$body }
   $mentionHold = ($src -in 'mention', 'thread')   # Prompt 10: never reply in any channel; the proposal lives only in #my-daily-update
   $plan = if ($type -in 'SILENT', 'NEEDS_KRISHNA') { 'none' } elseif ($policy -eq 'propose-only' -or $mentionHold) { 'hold-full' } else { Resolve-Delivery $hasAnswer $ar.mode_away $ar.mode_answer }
+  if ($skipUnhelpful) { $plan = 'none' }                                          # Prompt 18: nothing helpful to say, so nothing is sent
   $notLive = ($liveIds.Count -gt 0 -and $partner -notin $liveIds -and $plan -ne 'none')
   if ($stale -and $plan -ne 'none') { $plan = 'hold-full' }                      # Prompt 14 (file): an old message is never answered automatically
   if ($notLive) { $plan = 'hold-full' }                                         # Prompt 11: live replies only for the enabled people
@@ -1049,6 +1056,7 @@ function Invoke-Episode($c) {
   if ($pending) { $lines += @($(if ($mentionHold) { '*Suggested reply (never sent from here):*' } else { '*Proposed formal reply (not sent). Reply `send` to deliver it:*' }), (Format-Quote (Remove-Marker $pending))) }
   if ($stale -and $sentMsg -eq '' -and $pending) { $lines += "_Older than $([int](Cfg 'live_max_age_minutes' 360) / 60) hours: not answered automatically, so it stays a proposal._" }
   if ($notLive -and ($ar.mode_away -eq 'live' -or $ar.mode_answer -eq 'live')) { $lines += '_Live replies are on only for a short list of people; this one stays a proposal._' }
+  if ($skipUnhelpful) { $lines += '_No helpful answer I can stand behind, so nothing was sent or proposed (Krishna, Prompt 18). It stays with you._' }
   if ($astatus) { $lines += "*Technical analysis:* $astatus" }
   if ($svStatus) { $lines += "*Slack check:* $svStatus" }
   if ($abasis) { $lines += "_Basis (for you only): $(ConvertTo-Mrkdwn $abasis)_" }

@@ -35,6 +35,9 @@ The high-level picture and Krishna's step-by-step checklist (power settings, see
 ## Prompt 17
 Only Nagesh, Nitin and Renuka are propose-only (persona.md). Keep-awake holds the PC, not the screen. The VM runner is set up with `scripts/slack-auto-reply/Setup-VmRunner.ps1` (see `docs/setup-slack-auto-reply.md` "Prompt 17"); the Claude login on the VM is the one step only Krishna can do.
 
+## Prompt 18
+Reply only when there is a correct, useful answer (or a greeting, or his standing line); otherwise send nothing and let the summary say so. The seen check covers every path. Switch: config `reply_without_answer` (default false).
+
 ## Requests and what to run (pwsh, from any directory)
 | Request | Command |
 |---|---|

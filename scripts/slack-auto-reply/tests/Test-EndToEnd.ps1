@@ -108,6 +108,12 @@ $ppl = @{
   ack    = @{ n = 'Ace Acker'; u = 'UTESTACK001'; d = 'DTESTACK001'; t = '' }
   tag    = @{ n = 'Tia Tagger'; u = 'UTESTTAG001'; d = 'DTESTTAG001'; t = '' }
   tanay  = @{ n = 'Tanay Test'; u = 'UTESTTNY001'; d = 'DTESTTNY001'; t = '' }
+  ada    = @{ n = 'Ada Plain'; u = 'UTESTADA001'; d = 'DTESTADA001'; t = ''; p = 'answers-ok' }
+  hix    = @{ n = 'Hix Away'; u = 'UTESTHIX001'; d = 'DTESTHIX001'; t = ''; p = 'away-only' }
+  hiy    = @{ n = 'Hiy Away'; u = 'UTESTHIY001'; d = 'DTESTHIY001'; t = ''; p = 'away-only' }
+  nan    = @{ n = 'Nan Proposeonly'; u = 'UTESTNAN001'; d = 'DTESTNAN001'; t = ''; p = 'propose-only' }
+  sea    = @{ n = 'Sea Seen'; u = 'UTESTSEA001'; d = 'DTESTSEA001'; t = ''; p = 'answers-ok' }
+  seb    = @{ n = 'Seb Unseen'; u = 'UTESTSEB001'; d = 'DTESTSEB001'; t = ''; p = 'answers-ok' }
 }
 $rows = foreach ($p in $ppl.Values) { if ($p.p) { "| $($p.n) | $($p.u) | $($p.d) | fixture | | $($p.p) | |" } }
 Set-Content "$store\persona.md" (@('# Persona map (TEST FIXTURE: fake people)', '| Person | Slack ID | DM | Relation | Address | Policy | Notes |', '|---|---|---|---|---|---|---|') + $rows) -Encoding utf8
@@ -132,11 +138,11 @@ try {
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
   Check ($cfg.convo_enabled -eq $true -and $cfg.thread_monitor_enabled -eq $true -and $cfg.convo_window_minutes -eq 180 -and $cfg.convo_burst_seconds -eq 90) 'Prompt 11 config defaults (live conversation, thread monitor)'
   $cfg.convo_poll_seconds = 1; $cfg.convo_burst_seconds = 3; $cfg.convo_active_minutes = 0; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8   # test speed: the real burst is 90 s
-  Check ($cfg.dm_due_minutes -eq 15-and $cfg.answer_quiet_seconds -eq 30 -and $cfg.live_all_dms -eq $true -and $cfg.auto_jobs_enabled -eq $false -and $cfg.keepawake_enabled -eq $true -and $cfg.keepawake_max_hours -eq 4 -and $cfg.keepawake_display -eq $false -and $cfg.seen_gate_enabled -eq $true -and $cfg.pc_idle_minutes -eq 10 -and $cfg.reply_identity -eq 'user' -and $cfg.channel_due_minutes -eq 15 -and $cfg.channel_mentions_enabled -eq $true -and $cfg.analysis_enabled -eq $true -and $cfg.absent_after_minutes -eq 30 -and $cfg.research_enabled -eq $true -and $cfg.repropose_after_minutes -eq 120) 'config defaults'
+  Check ($cfg.dm_due_minutes -eq 15-and $cfg.answer_quiet_seconds -eq 30 -and $cfg.live_all_dms -eq $true -and $cfg.reply_without_answer -eq $false -and $cfg.auto_jobs_enabled -eq $false -and $cfg.keepawake_enabled -eq $true -and $cfg.keepawake_max_hours -eq 4 -and $cfg.keepawake_display -eq $false -and $cfg.seen_gate_enabled -eq $true -and $cfg.pc_idle_minutes -eq 10 -and $cfg.reply_identity -eq 'user' -and $cfg.channel_due_minutes -eq 15 -and $cfg.channel_mentions_enabled -eq $true -and $cfg.analysis_enabled -eq $true -and $cfg.absent_after_minutes -eq 30 -and $cfg.research_enabled -eq $true -and $cfg.repropose_after_minutes -eq 120) 'config defaults'
   $s = LoadS; $arMsg = $s.channels[$CH][0]
   Check ($arMsg.text -match 'mode_away=shadow' -and $arMsg.text -match 'mode_answer=shadow') "AR-STATE starts in proposal mode: $($arMsg.text)"
   Check ($s.channels[$CH][1].text -match '`live`') 'control thread lists the live command'
-  $cfg.claude_path = "$root\stub-claude.ps1"; $cfg.wd_context_dir = "$root\fake-wdctx"; $cfg.unify_repo = "$root\fake-repo"; $cfg.max_claude_calls_per_cycle = 10; $cfg.max_research_calls_per_cycle = 5; $cfg.max_analysis_per_cycle = 5; $cfg.dm_due_minutes = 30; $cfg.work_start_ist = '00:00'; $cfg.work_end_ist = '23:59:59'; $cfg.app_dm_poll_minutes = 0; $cfg.live_all_dms = $false;   # the older sections test the classic timing; section 27 turns live-for-all on
+  $cfg.claude_path = "$root\stub-claude.ps1"; $cfg.wd_context_dir = "$root\fake-wdctx"; $cfg.unify_repo = "$root\fake-repo"; $cfg.max_claude_calls_per_cycle = 10; $cfg.max_research_calls_per_cycle = 5; $cfg.max_analysis_per_cycle = 5; $cfg.dm_due_minutes = 30; $cfg.work_start_ist = '00:00'; $cfg.work_end_ist = '23:59:59'; $cfg.app_dm_poll_minutes = 0; $cfg.live_all_dms = $false; $cfg.reply_without_answer = $true;   # sections 1-28 test the older behaviour (away notes and acknowledgements on); section 29 turns it off, the default (Prompt 18). The older sections test the classic timing; section 27 turns live-for-all on
    Check ([double]$cfg.ignore_before_ts -gt 1700000000) '-Init stamps the activation time'; $cfg.ignore_before_ts = 0; Check ([double]$cfg.mention_ignore_before_ts -gt 1700000000) '-Init stamps the mention cutoff'; $cfg.mention_ignore_before_ts = 0   # fixtures are pre-dated: open the cutoffs
   $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
   $r = RunRunner @('-Status') -NoUserToken; Check ($r.code -eq 0 -and $r.out -match 'mode_away=shadow') "-Status works without the user token: $($r.out)"
@@ -829,6 +835,37 @@ try {
   $r = RunRunner @('-Mode', 'shadow') -NoUserToken; $r = RunRunner
   Check (([regex]::Matches((AllLogs), 'would start it \(dry\)')).Count -eq $before) 'with keepawake_enabled false nothing is started'
   $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg.keepawake_enabled = $true; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  Section '29. Prompt 18 (file): reply only when it helps; no answer = no reply; the seen check covers every path'
+  $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg.reply_without_answer = $false; $cfg.live_all_dms = $true; $cfg.auto_jobs_enabled = $false; $cfg.dm_due_minutes = 15; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  $r = RunRunner @('-Mode', 'live') -NoUserToken
+  $s = LoadS; $s.krishna_presence = 'active'; $s.last_read = @{}; $s.reactions = @()
+  AddMsg $s $ppl.ada.d $ppl.ada.u 'is the team free for a catch-up sometime' 40 | Out-Null      # no answer exists
+  AddMsg $s $ppl.hix.d $ppl.hix.u 'GREETME hello there' 40 | Out-Null                           # away-only person, a greeting
+  AddMsg $s $ppl.hiy.d $ppl.hiy.u 'is the team free for a catch-up sometime' 40 | Out-Null      # away-only person, no answer
+  AddMsg $s $ppl.nan.d $ppl.nan.u 'WHICHBUILD which build has the fix?' 40 | Out-Null          # propose-only person, a real answer exists
+  SaveS $s; $script:idleMin = 1
+  $r = RunRunner; Check ($r.code -eq 0) "cycle exit $($r.code): $($r.out)"
+  $s = LoadS; $st = LoadState
+  Check (@(UserPosts $s $ppl.ada.d).Count -eq 0) 'Prompt 18: a message with no real answer gets NO reply (no away note)'
+  $adaSum = SummaryFor $s $st $ppl.ada.d
+  Check ($adaSum -and $adaSum.text -match 'nothing was sent or proposed') 'it is recorded in #my-daily-update that nothing was sent and why'
+  $hx = @(UserPosts $s $ppl.hix.d); Check ($hx.Count -eq 1 -and $hx[0].text -match 'GM Hix' -and $hx[0].text -notmatch 'Krishna is') 'a greeting is greeted back (GM), even for an away-only person'
+  Check (@(UserPosts $s $ppl.hiy.d).Count -eq 0) 'an away-only person with a question that has no answer gets nothing'
+  $nn = SummaryFor $s $st $ppl.nan.d
+  Check (@(UserPosts $s $ppl.nan.d).Count -eq 0 -and $nn.entry.pending_msg -match 'UD-10001') 'a propose-only person: nothing sent, the real answer is posted in #my-daily-update as the proposed response'
+
+  # the Hitesh case: delayed path (not live-for-all), he is away later, but he had already read the message
+  $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg.live_all_dms = $false; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  $r = RunRunner @('-Mode', 'live') -NoUserToken
+  $s = LoadS; $s.krishna_presence = 'away'; $s.reactions = @()
+  $seenTs = AddMsg $s $ppl.sea.d $ppl.sea.u 'ESCALATE need your input when free' 2700
+  AddMsg $s $ppl.seb.d $ppl.seb.u 'ESCALATE need your input when free' 2700 | Out-Null
+  $s.last_read = @{ $ppl.sea.d = $seenTs }; SaveS $s; $script:idleMin = 25
+  $r = RunRunner; $s = LoadS
+  Check (@(UserPosts $s $ppl.sea.d).Count -eq 0) 'Prompt 18 (the Hitesh case): a message he has already read gets no reply on the delayed path either, however long ago'
+  $sb = @(UserPosts $s $ppl.seb.d); Check ($sb.Count -eq 1 -and $sb[0].text -match 'night support' -and $sb[0].text -notmatch "He'll get back to you himself") 'an unread one gets only his own standing line (real help), without the generic closing'
+  $script:idleMin = $null; $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json; $cfg.reply_without_answer = $true; $cfg.live_all_dms = $false; $cfg | ConvertTo-Json | Set-Content $cfgPath -Encoding utf8
+  $r = RunRunner @('-Mode', 'shadow') -NoUserToken
 }
 finally {
   if ($stub -and -not $stub.HasExited) { Stop-Process -Id $stub.Id -Force }

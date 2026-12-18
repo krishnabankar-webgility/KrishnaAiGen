@@ -213,6 +213,11 @@ A sleeping PC freezes the runner, `claude` jobs and VS Code sessions; screen-off
 - The closing "He'll get back to you himself." is dropped when the body already says it.
 - VM runner: `Setup-VmRunner.ps1` (Check, Install, Deploy, Cutover, Rollback); the VM stands by while the laptop heartbeat is fresh. Jobs and analysis stay off on the VM.
 
+### §4.17 Prompt 18 of the prompts file (2026-12-17)
+- **Reply only when it helps.** A message is answered only with a real answer, a useful reference/hint, a greeting or his own standing line. Otherwise nothing is sent and nothing is proposed; the summary says so. No away note, no "passed this on", no wd-context acknowledgement (config `reply_without_answer`, default false).
+- The "seen" check (his Slack read marker, or PC input as the fallback) applies to **every** DM path, including the delayed one (the Hitesh bug).
+- propose-only people get the real answer as a proposal; away-only people get only a greeting back. Generic closing line removed.
+
 ---
 
 ## §5 Evidence (what the reasoner may use)

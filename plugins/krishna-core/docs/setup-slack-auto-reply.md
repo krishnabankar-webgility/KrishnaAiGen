@@ -184,3 +184,13 @@ The runner is a plain script, so it can run on the always-on VM (192.168.0.141, 
 | Cutover | `... -Step Cutover` | disables the laptop task, copies state.json, the VM takes over |
 | Rollback | `... -Step Rollback` | VM task off, laptop task on |
 What stays on the laptop: PR-review and wd-context jobs, code analysis (they need the repos). While the VM runs, those asks become proposals. A sleeping laptop still freezes its own Claude sessions and Remote Control link; keep-awake and your power plan cover those.
+
+## Prompt 18 (2026-12-17): reply only when it helps
+
+**The rule:** the assistant answers only when it has a correct, useful reply: a known answer, a useful link or hint, a greeting (GM gets GM), or your own standing line from exceptions.md (e.g. night support). For anything else (a question it cannot answer, an FYI, an invite, "please join the call") it sends **nothing**: no "Krishna is away" note, no "I've passed this on", no "Noted, Krishna has been informed". The summary in #my-daily-update still records the message and says *nothing was sent or proposed*, so it stays with you.
+
+**The Hitesh bug (a "join the meet" answered 3 hours after you had read it):** the "already seen" check only ran on the instant-reply path. Away notes took a slower path (wait until you were away on a call, then send) that never re-checked, so it replied to a message you had already read. The seen check now runs on every DM path, and the away note itself is gone.
+
+**People:** propose-only people (Nagesh, Nitin, Renuka) now get a *real* proposed answer in #my-daily-update when one exists (before: an away note). Away-only people (e.g. Hitesh, Urwi, Arvind) get nothing except a greeting back.
+
+**Switch:** `reply_without_answer` in `%USERPROFILE%\.claude\slack-auto-reply\config.json` (default false). Set `true` to bring back the old away notes, "passed this on" and wd-context acknowledgements.
