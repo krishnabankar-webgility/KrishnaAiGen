@@ -200,7 +200,7 @@ switch ($Step) {
     On-Vm {
       $sql = "RESTORE DATABASE [UnifyDB] FROM DISK=N'C:\Backups\UnifyDB.bak' WITH REPLACE, MOVE N'UnifyDB' TO N'C:\Backups\UnifyDB.mdf', MOVE N'UnifyDB_log' TO N'C:\Backups\UnifyDB_log.ldf'"
       $sqlcmd = (Get-ChildItem 'C:\Program Files\Microsoft SQL Server' -Recurse -Filter sqlcmd.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-      if ($sqlcmd) { & $sqlcmd -S 'localhost\SQLEXPRESS' -E -Q $sql 2>&1 | Select-Object -Last 3 | Out-String } else { 'sqlcmd not found on the VM' }
+      if ($sqlcmd) { & $sqlcmd -S 'localhost\SQLEXPRESS' -E -C -Q $sql 2>&1 | Select-Object -Last 3 | Out-String } else { 'sqlcmd not found on the VM' }
     }
   }
   'Cutover' {

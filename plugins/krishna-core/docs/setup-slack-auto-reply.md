@@ -197,3 +197,9 @@ What stays on the laptop: PR-review and wd-context jobs, code analysis (they nee
 
 ### VM workspace (added 2026-12-18)
 `Setup-VmRunner.ps1 -Step Workspace` makes the VM work like the laptop: git, `C:\WG-Agentic\{KrishnaAiGen (Krishna_Dev), unify-enterprise, wd-context, cloud-integration-systems, wg-ai-workspace}`, krishna-core and wd-core plugins, your Claude settings and CLAUDE.md files, the Jira/Bitbucket/wd-context env vars, and the config with jobs, analysis and research on. The VM task runs the runner from the KrishnaAiGen clone, so after you push, run `git -C C:\WG-Agentic\KrishnaAiGen pull` on the VM (or re-run Deploy). Not on the VM: local MCP servers (need wg-ai-workspace `.env`), the local UnifyDB and QBD sandbox, VPN-only hosts.
+
+### VM: MCP servers, UnifyDB, QuickBooks (2026-12-18)
+- `Setup-VmRunner.ps1 -Step Mcp` copies `.mcp-servers` and `.env` (SQL host rewritten) and runs `npm install`; `-Step Database` installs SQL Server Express (instance `SQLEXPRESS`, same `sa` password) and restores UnifyDB. The installed SQL major version must be >= the laptop's (the laptop is SQL Server 2025).
+- **Windows build 26300 trap:** .NET Framework installers crash (`clrjit.dll`, 0xC0000409). Fix that worked: machine variable `COMPlus_EnableHWIntrinsic=0`, and run installers through a one-off scheduled task as the admin user (a WinRM session gets "Access is denied").
+- QuickBooks Enterprise 24 (US) comes from `https://dlm2.download.intuit.com/akdlm/SBD/QuickBooks/2024/Latest/QuickBooksEnterprise24.exe`. Run it with `-e` to extract, then `msiexec /i QuickBooks.msi PARENTAPP=INSTALLMANAGER QB_PRODUCTNUM=<n> QB_LICENSENUM=<n> /qn` (licence numbers are in the Confluence page "IMP Notes & Ref"; `setup.exe` hangs without a desktop).
+- The `quickbooks-desktop` MCP needs the .NET 8 SDK (installed) and QuickBooks opened once with the sandbox file so the app-authorization dialog can be approved.
