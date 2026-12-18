@@ -194,3 +194,6 @@ What stays on the laptop: PR-review and wd-context jobs, code analysis (they nee
 **People:** propose-only people (Nagesh, Nitin, Renuka) now get a *real* proposed answer in #my-daily-update when one exists (before: an away note). Away-only people (e.g. Hitesh, Urwi, Arvind) get nothing except a greeting back.
 
 **Switch:** `reply_without_answer` in `%USERPROFILE%\.claude\slack-auto-reply\config.json` (default false). Set `true` to bring back the old away notes, "passed this on" and wd-context acknowledgements.
+
+### VM workspace (added 2026-12-18)
+`Setup-VmRunner.ps1 -Step Workspace` makes the VM work like the laptop: git, `C:\WG-Agentic\{KrishnaAiGen (Krishna_Dev), unify-enterprise, wd-context, cloud-integration-systems, wg-ai-workspace}`, krishna-core and wd-core plugins, your Claude settings and CLAUDE.md files, the Jira/Bitbucket/wd-context env vars, and the config with jobs, analysis and research on. The VM task runs the runner from the KrishnaAiGen clone, so after you push, run `git -C C:\WG-Agentic\KrishnaAiGen pull` on the VM (or re-run Deploy). Not on the VM: local MCP servers (need wg-ai-workspace `.env`), the local UnifyDB and QBD sandbox, VPN-only hosts.

@@ -10,6 +10,8 @@
   -Step Deploy    copy the runner and Krishna's private rules, set SLACK_BOT_TOKEN / SLACK_USER_TOKEN as VM user variables,
                   write the VM config, register the "Slack Auto-Reply (VM)" task. The VM runner STANDS BY while the laptop runner is
                   alive (its heartbeat in AR-STATE is fresh), so nothing is sent twice.
+  -Step Workspace git, the same C:\WG-Agentic folders and repo clones as the laptop, KrishnaAiGen plugins, Claude settings and the env vars the jobs need;
+                  the VM task then runs the runner from the KrishnaAiGen clone and PR-review / wd-context / fix jobs are on
   -Step Cutover   stop the laptop task, copy state.json to the VM and let the VM take over (laptop stays configured, only disabled)
   -Step Rollback  disable the VM task, enable the laptop task again
 
@@ -17,7 +19,7 @@
   Check shows "claude login: NOT done" until then, and the VM runner answers nothing that needs the reasoner.
 #>
 param(
-  [ValidateSet('Check', 'Install', 'Deploy', 'Cutover', 'Rollback')] [string]$Step = 'Check',
+  [ValidateSet('Check', 'Install', 'Deploy', 'Workspace', 'Cutover', 'Rollback')] [string]$Step = 'Check',
   [string]$VmIp = '192.168.0.141'
 )
 $ErrorActionPreference = 'Stop'
@@ -94,6 +96,65 @@ switch ($Step) {
       Register-ScheduledTask -TaskName 'Slack Auto-Reply (VM)' -Action $act -Trigger $trg -Settings $set -User $env:USERNAME -Password $t.pw -RunLevel Limited -Force | Out-Null
       'VM files, config, tokens and task are in place (the VM runner stands by while the laptop runner is alive)'
     } @(($cfg | ConvertTo-Json -Depth 6), ($tok + @{ pw = $pw }))
+  }
+  'Workspace' {
+    $names = 'BITBUCKET_PASSWORD', 'JIRA_API_TOKEN', 'JIRA_BASE_URL', 'JIRA_EMAIL', 'WD_CONTEXT_DIR', 'WD_CONTEXT_ME', 'WD_APP_REPO'
+    $envs = @{}; foreach ($n in $names) { $v = [Environment]::GetEnvironmentVariable($n, 'User'); if ($v) { $envs[$n] = $v } }
+    $repos = @{}
+    foreach ($r in 'KrishnaAiGen', 'unify-enterprise', 'wd-context', 'cloud-integration-systems', 'wg-ai-workspace') {
+      $repos[$r] = @{ url = (git -C "C:\WG-Agentic\$r" remote get-url origin); branch = $(if ($r -eq 'KrishnaAiGen') { 'Krishna_Dev' } else { '' }) }
+    }
+    $gitName = git config --global user.name; $gitMail = git config --global user.email
+    On-Vm {
+      param($repos, $envs, $gn, $gm)
+      $ProgressPreference = 'SilentlyContinue'
+      if (-not (Get-Command git -ErrorAction SilentlyContinue) -and -not (Test-Path 'C:\Program Files\Git\cmd\git.exe')) {
+        Invoke-WebRequest 'https://github.com/git-for-windows/git/releases/download/v2.47.1.windows.1/Git-2.47.1-64-bit.exe' -OutFile "$env:TEMP\git.exe" -UseBasicParsing
+        Start-Process "$env:TEMP\git.exe" -ArgumentList '/VERYSILENT /NORESTART /SUPPRESSMSGBOXES' -Wait
+      }
+      $git = 'C:\Program Files\Git\cmd\git.exe'
+      & $git config --global user.name $gn; & $git config --global user.email $gm; & $git config --global core.longpaths true
+      foreach ($k in $envs.Keys) { [Environment]::SetEnvironmentVariable($k, $envs[$k], 'User') }
+      New-Item -ItemType Directory -Force 'C:\WG-Agentic' | Out-Null
+      foreach ($r in $repos.Keys) {
+        $d = "C:\WG-Agentic\$r"
+        if (Test-Path "$d\.git") { $env:GIT_TERMINAL_PROMPT = '0'; & $git -C $d fetch --quiet 2>&1 | Out-Null; "$r : already cloned, fetched"; continue }
+        $a = @('clone', '--quiet'); if ($repos[$r].branch) { $a += @('--branch', $repos[$r].branch) }
+        $url = $repos[$r].url; if ($url -match 'bitbucket\.org/(.+)$') { $url = 'https://x-token-auth:' + $envs['BITBUCKET_PASSWORD'] + '@bitbucket.org/' + $Matches[1] }   # same token scheme as the bitbucket-unify-enterprise skill
+        $env:GIT_TERMINAL_PROMPT = '0'
+        $out = & $git @a $url $d 2>&1 | Out-String
+        "$r : " + $(if (Test-Path "$d\.git") { 'cloned' } else { 'FAILED ' + ($out -replace '//[^@/\s]+@', '//***@') })
+      }
+    } @($repos, $envs, $gitName, $gitMail)
+    # Claude side: settings, user CLAUDE.md, workspace CLAUDE.md, job settings files, plugins
+    $cs = Get-Content "$env:USERPROFILE\.claude\settings.json" -Raw | ConvertFrom-Json
+    $cs.PSObject.Properties.Remove('remoteControlAtStartup')
+    On-Vm { param($json) $json | Set-Content "$env:USERPROFILE\.claude\settings.json" -Encoding UTF8 } @(($cs | ConvertTo-Json -Depth 20))
+    $vmHome = "C:\Users\$($cred.UserName.Split('\')[-1])"
+    Copy-Item "$env:USERPROFILE\.claude\CLAUDE.md" "$vmHome\.claude\CLAUDE.md" -ToSession $s -Force
+    Copy-Item 'C:\WG-Agentic\CLAUDE.md' 'C:\WG-Agentic\CLAUDE.md' -ToSession $s -Force
+    foreach ($f in 'agent-settings.json', 'agent-settings-tech.json', 'empty-mcp.json') { if (Test-Path "$local\$f") { Copy-Item "$local\$f" "$vmHome\$vmStoreRel\$f" -ToSession $s -Force } }
+    On-Vm {
+      $c = "$env:USERPROFILE\.local\bin\claude.exe"
+      & $c plugin marketplace add 'C:\WG-Agentic\KrishnaAiGen' 2>&1 | Out-String
+      & $c plugin install krishna-core@krishnaaigen 2>&1 | Out-String
+      & $c plugin install wd-core@krishnaaigen 2>&1 | Out-String
+    }
+    # VM config: jobs on, repos at the same paths as the laptop; task runs the runner from the clone
+    On-Vm {
+      param($pw)
+      $store = "$env:USERPROFILE\.claude\slack-auto-reply"
+      $c = Get-Content "$store\config.json" -Raw | ConvertFrom-Json
+      foreach ($k in 'auto_jobs_enabled', 'analysis_enabled', 'research_enabled', 'research_connectors') { $c | Add-Member -NotePropertyName $k -NotePropertyValue $true -Force }
+      $c | Add-Member -NotePropertyName wd_context_dir -NotePropertyValue 'C:\WG-Agentic\wd-context' -Force
+      $c | Add-Member -NotePropertyName unify_repo -NotePropertyValue 'C:\WG-Agentic\unify-enterprise' -Force
+      $c | ConvertTo-Json -Depth 6 | Set-Content "$store\config.json" -Encoding UTF8
+      $dir = 'C:\WG-Agentic\KrishnaAiGen\scripts\slack-auto-reply'; $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
+      $t = Get-ScheduledTask -TaskName 'Slack Auto-Reply (VM)'
+      $t.Actions[0].Arguments = "//B //Nologo `"$dir\Run-Hidden.vbs`" `"$pwsh`" -NoProfile -ExecutionPolicy Bypass -File `"$dir\Invoke-SlackAutoReply.ps1`" -Runner vm"
+      Set-ScheduledTask -InputObject $t -User $env:USERNAME -Password $pw | Out-Null
+      'VM config: jobs, analysis and research on; repos at C:\WG-Agentic\...'
+    } @($pw)
   }
   'Cutover' {
     Disable-ScheduledTask -TaskName 'Slack Auto-Reply' | Out-Null
