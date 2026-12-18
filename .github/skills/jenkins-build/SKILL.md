@@ -1,5 +1,9 @@
+---
+name: wd-jenkins-build
+description: "Use when: triggering Jenkins build for unify-enterprise, deploying build to QA share, uploading installer to Dropbox, posting QA Testing Jira comment, sending Slack build notification, checking Jenkins build status, copying WebgilityInstaller to network share, changing Jira assignee/status to RFT."
+---
 # Skill: Jenkins Build — Unify Enterprise (UD-32299)
-<!-- Last updated: 2026-05-23 — Dropbox refresh-token + chunked upload, reordered steps, added Jira assignee/RFT step -->
+<!-- Last updated: 2026-07-08 — Added: Invoke-JenkinsJson helper (-AsHashtable), -QaSlackChannel param, Jira RFT+Assign (Step 7.5), full Jira URL in QA Slack, temp script cleanup rule -->
 
 Full pipeline: Check running builds → Pre-build Slack (`@here creating installer from <branch>`) → trigger Jenkins build → poll → verify network share (auto-fix if needed) → copy to QA share → optional Dropbox upload (+ shareable link) → Change Jira assignee + transition to RFT → Slack notification → Jira comment (LAST).
 
@@ -9,64 +13,34 @@ This skill is referenced by the agent files at:
 
 ---
 
-## Pipeline Checklist (Session State)
+## ⚡ Preferred: Autonomous Script (97% Token Reduction)
 
-> ⚠️ **CRITICAL: Use file-based state — NOT in-memory variables.**
-> In-memory PowerShell variables reset to `$false` every time a new terminal session starts,
-> causing duplicate Slack messages and duplicate Jenkins triggers.
-> Always read/write state from `$env:TEMP\wd-pipeline-state.json`.
+**Use the autonomous PowerShell script instead of manual step-by-step AI orchestration.**
 
-**Initialize at the START of every pipeline run (Step 1):**
+The script at **`scripts/jenkins-build/Invoke-JenkinsPipeline.ps1`** runs the ENTIRE pipeline in one call — all polling, retries, VPN checks, Slack, Jira, and Dropbox happen in PowerShell with zero AI token consumption.
+
 ```powershell
-$stateFile = "$env:TEMP\wd-pipeline-state.json"
-
-# Load existing state if file exists (resume), otherwise create fresh
-if (Test-Path $stateFile) {
-    $state = Get-Content $stateFile | ConvertFrom-Json
-    Write-Host "  Resumed state: preSlack=$($state.preSlackSent) trigger=$($state.triggerFired) build=$($state.buildNumber) qaSlack=$($state.qaSlackSent) qaComment=$($state.qaCommentPosted)"
-} else {
-    $state = [PSCustomObject]@{
-        preSlackSent     = $false   # Step 2 pre-build Slack  — send ONCE only
-        triggerFired     = $false   # Step 3 Jenkins trigger   — fire ONCE only
-        buildNumber      = $null    # Step 3/4 build# tracking
-        qaSlackSent      = $false   # Step 9 QA Slack notify   — send ONCE only
-        qaCommentPosted  = $false   # Step 10 QA Jira comment — post ONCE only
-    }
-    $state | ConvertTo-Json | Set-Content $stateFile
-    Write-Host "  Fresh pipeline state created: $stateFile"
-}
+# AI agent calls this ONCE — that's it. Parse the JSON output and display to user.
+.\scripts\jenkins-build\Invoke-JenkinsPipeline.ps1 `
+    -Branch "101/UD-32643-user/krishna" `
+    -SlackChannel "func-wd-installer-creation-updates" `
+    -QaSlackChannel "func-wd-build-updates" `
+    -QaAssignee "Lokesh Gandhi" `
+    -ImpactAreas "<AI-generated from session context>" `
+    -TestCases "<AI-generated from session context>"
 ```
 
-**After updating any flag, always save state immediately:**
-```powershell
-function Save-State { $state | ConvertTo-Json | Set-Content $stateFile }
-```
+**AI agent responsibilities (2 turns max):**
+1. Parse user request → extract branch + channel(s), QA assignee, destination path
+2. Generate Impact Areas from session context (NO test cases for non-customization builds) → call script → display result
 
-**After pipeline completes (success or failure), clean up:**
-```powershell
-Remove-Item $stateFile -Force -ErrorAction SilentlyContinue
-```
+**Script handles everything else:** pre-flight, pre-build Slack, trigger, poll, verify, copy, Dropbox, Jira RFT + Assign, QA Slack (with full Jira URL), Jira comment.
 
-**Resume rule:** If pipeline restarts mid-run, the state file is read automatically — already-completed steps are skipped without re-executing.
+> **TEMP SCRIPTS RULE:** Never create one-off `.ps1` scripts in `unify-enterprise/local/ephemeral/` for the pipeline. Always use `Invoke-JenkinsPipeline.ps1` with the right parameters. Any temp scripts left in `local/ephemeral/` after a pipeline run should be deleted.
 
-**Print this checklist after every step:**
-```
-[ ] Step 1  Pre-Flight Check
-[ ] Step 2  Pre-Build Slack
-[ ] Step 3  Trigger Jenkins
-[ ] Step 4  Poll for Completion
-[ ] Step 5  Verify Artifact
-[ ] Step 6  Copy to QA Share
-[ ] Step 7  Dropbox Upload      (SKIP if not requested)
-[ ] Step 8  Jira RFT + Assign   (SKIP if not requested)
-[ ] Step 9  Slack QA Notify
-[ ] Step 10 QA Jira Comment     (SKIP if not requested)
-```
-Mark: [ ] pending | [v] done | [x] failed | [-] skipped
+See `scripts/jenkins-build/README.md` for full parameter reference and output schema.
 
----
-
----
+> The manual step-by-step sections below are **reference documentation** — kept for understanding the pipeline internals and for debugging if the script fails.
 
 ## §0 Pre-flight: Extract Jira Ticket ID from Branch
 
@@ -111,12 +85,12 @@ function Set-JiraStatus($issueKey, $transitionId) {
 
 ---
 
-## §1 Pre-Flight Check: Is a Jenkins Build Already Running?
+## §1.0 Pre-Build Check: Is a Jenkins Build Already Running?
 
 **MUST run before triggering.** If a build is already in progress, WAIT for it to finish.
 
 ```powershell
-Write-Host "🔄 [Step 1 — Pre-Flight Check] IN PROGRESS..."
+Write-Host "🔄 [Step 1 — Pre-Build Check] IN PROGRESS..."
 
 $jenkinsUrl   = "http://jenkins.webgility.com:8080"
 $jenkinsUser  = $env:JENKINS_USERNAME
@@ -157,26 +131,40 @@ if ($lastBuild) {
     }
 }
 
-Write-Host "✅ [Step 1 — Pre-Flight Check] DONE — Ready to trigger new build"
+Write-Host "✅ [Step 1 — Pre-Build Check] DONE — Ready to trigger new build"
 ```
 
 ---
 
-## §2 Pre-Build Slack Notification
+## §1a (MANDATORY BLOCKING STEP) Pre-Build Slack Notification
+
+**⚠️ THIS STEP MUST EXECUTE BEFORE §2 (TRIGGER) — NON-SKIPPABLE**
+
+Posts a heads-up to the Slack channel. This is NOT optional — it must complete before Jenkins is triggered.
+
+### ENFORCEMENT RULES
+- MUST send notification before triggering build
+- MUST confirm Slack message posted successfully
+- NEVER skip this step
+- NEVER proceed to trigger until message sent
+
+### STOP CONDITIONS
+- If Slack token not configured → Log warning but proceed (optional fallback)
+- If network error → Retry 2 times, then continue
+- Other errors → Log and continue (try to send but don't block pipeline)
+
+## §1a Pre-Build Slack Notification (Updated)
 
 **MUST run BEFORE triggering the build.** Posts a heads-up to the Slack channel.
 
 ```powershell
-Write-Host "🔄 [Step 2 — Pre-Build Slack Notification] IN PROGRESS..."
+Write-Host "🔄 [Step 1.5 — Pre-Build Slack Notification] IN PROGRESS..."
 
 $slackToken = $env:SLACK_BOT_TOKEN
 if (-not $slackToken) {
     $slackToken = [System.Environment]::GetEnvironmentVariable("SLACK_BOT_TOKEN","User")
 }
 
-if ($state.preSlackSent -eq $true) {
-    Write-Host "  Skip: pre-build Slack already sent this run — no duplicate"
-} else {
 if ($slackToken -and $slackChannel) {
     $preMsg = "@here creating installer from $branch"
     $preBody = @{ channel = $slackChannel; text = $preMsg } | ConvertTo-Json -Compress
@@ -193,19 +181,17 @@ if ($slackToken -and $slackChannel) {
     Write-Warning "  ⚠️ Skipping pre-build Slack (no token or channel)"
 }
 
-}  # end $state.preSlackSent guard
-$state.preSlackSent = $true; Save-State
-Write-Host "✅ [Step 2 — Pre-Build Slack Notification] DONE"
+Write-Host "✅ [Step 1.5 — Pre-Build Slack Notification] DONE"
 ```
 
 ---
 
-## §3 Jenkins Build Trigger
+## §1 Jenkins Build Trigger
 
 **CRITICAL: Trigger exactly ONCE. Never call buildWithParameters more than once per pipeline run.**
 
 ```powershell
-Write-Host "🔄 [Step 3 — Trigger Jenkins Build] IN PROGRESS..."
+Write-Host "🔄 [Step 2 — Trigger Jenkins Build] IN PROGRESS..."
 
 # Record nextBuildNumber BEFORE triggering — this is the build we expect to create
 $jobInfo = Invoke-RestMethod `
@@ -214,23 +200,26 @@ $jobInfo = Invoke-RestMethod `
 $expectedBuildNumber = $jobInfo.nextBuildNumber
 Write-Host "  Expected build number: $expectedBuildNumber"
 
-# Fix: ensure branch has origin/ prefix required by Git Parameter plugin
-if ($branch -notmatch "^origin/") { $branch = "origin/$branch" }
-$branchEncoded = [uri]::EscapeDataString($branch)
-Write-Host "  Branch for Jenkins: $branch  (encoded: $branchEncoded)"
-
-# Guard: trigger exactly ONCE per pipeline run
-if ($state.triggerFired -eq $true) {
-    Write-Host "  Skip: trigger already fired this run — no duplicate build"
-} else {
 # Trigger build EXACTLY ONCE
+# STEP A: Push branch to remote BEFORE triggering (CRITICAL — build fails if branch missing on remote)
+$remoteRef = git ls-remote --heads origin $branch 2>&1
+if (-not $remoteRef) {
+    Write-Host "  Branch not on remote - pushing..."
+    git push -u origin $branch
+    if ($LASTEXITCODE -ne 0) { Write-Error "Push failed. Cannot trigger build."; exit 1 }
+}
+Write-Host "  Branch confirmed on remote: $branch"
+
+# STEP B: Trigger EXACTLY ONCE
+# CRITICAL: param="Branch" (capital B, Git Parameter plugin), value=origin/BranchName URL-encoded
 $buildUri = "$jenkinsUrl/job/UnifyEnterprise/buildWithParameters"
-$body = @{ Branch = $branch; PostSharp = "Yes" }
+$encodedBranch = [uri]::EscapeDataString("origin/$branch")
+$body = "Branch=$encodedBranch&PostSharp=Yes"
+Invoke-RestMethod -Uri $buildUri -Method Post -Headers $headers `
+    -Body $body -ContentType "application/x-www-form-urlencoded"
 
 Invoke-RestMethod -Uri $buildUri -Method Post -Headers $headers -Body $body
 Write-Host "  ✅ Build triggered for branch: $branch (expected #$expectedBuildNumber)"
-$state.triggerFired = $true; $state.buildNumber = $expectedBuildNumber; Save-State
-}  # end $state.triggerFired guard
 
 # IMPORTANT: Do NOT call buildWithParameters again. The build is now queued/running.
 ```
@@ -241,10 +230,10 @@ $state.triggerFired = $true; $state.buildNumber = $expectedBuildNumber; Save-Sta
 
 ---
 
-## §4 Build Status Polling
+## §2 Build Status Polling
 
 ```powershell
-Write-Host "🔄 [Step 4 — Poll Build Completion] IN PROGRESS..."
+Write-Host "🔄 [Step 3 — Poll Build Completion] IN PROGRESS..."
 
 Start-Sleep -Seconds 8
 
@@ -291,14 +280,14 @@ if ($buildResult -ne "SUCCESS") {
     exit 1
 }
 
-Write-Host "✅ [Step 4 — Poll Build Completion] DONE — Build $buildNumber SUCCESS"
+Write-Host "✅ [Step 3 — Poll Build Completion] DONE — Build $buildNumber SUCCESS"
 ```
 
 > **IMPORTANT:** `$buildNumber` is a plain integer (e.g. `6275`). File names use it directly: `WebgilityInstaller-BuildNo_6275.exe` — NO `#` prefix in file names.
 
 ---
 
-## §5 Verify Network Share & Locate Artifact
+## §3 Verify Network Share & Locate Artifact
 
 **If the share is NOT accessible:**
 1. First check if VPN (Sophos or OpenVPN GUI) is connected
@@ -306,7 +295,7 @@ Write-Host "✅ [Step 4 — Poll Build Completion] DONE — Build $buildNumber S
 3. If VPN IS connected but share still inaccessible → invoke `sys-troubleshoot` agent
 
 ```powershell
-Write-Host "🔄 [Step 5 — Verify Network Share & Locate Artifact] IN PROGRESS..."
+Write-Host "🔄 [Step 4 — Verify Network Share & Locate Artifact] IN PROGRESS..."
 
 $sourceShare = "\\inwsfs02\UDInstaller"
 $sourcePath  = "$sourceShare\WebgilityInstaller-BuildNo_$buildNumber.exe"
@@ -402,15 +391,15 @@ if ($fileInfo.Length -eq 0) {
 }
 
 Write-Host "  ✅ Artifact verified: $sourcePath ($([math]::Round($fileInfo.Length/1MB,1)) MB, $($fileInfo.LastWriteTime))"
-Write-Host "✅ [Step 5 — Verify Network Share & Locate Artifact] DONE"
+Write-Host "✅ [Step 4 — Verify Network Share & Locate Artifact] DONE"
 ```
 
 ---
 
-## §6 Copy Installer to QA Network Share
+## §4 Copy Installer to QA Network Share
 
 ```powershell
-Write-Host "🔄 [Step 6 — Copy to QA Network Share] IN PROGRESS..."
+Write-Host "🔄 [Step 5 — Copy to QA Network Share] IN PROGRESS..."
 
 $destinationDir = $env:BUILD_DESTINATION_PATH
 if (-not $destinationDir) { $destinationDir = "\\192.168.0.95\Kits\Unify\Customization" }
@@ -431,12 +420,12 @@ if (-not (Test-Path $destinationFile)) {
 }
 
 Write-Host "  ✅ Copied: $destinationFile ($([math]::Round((Get-Item $destinationFile).Length/1MB,1)) MB)"
-Write-Host "✅ [Step 6 — Copy to QA Network Share] DONE"
+Write-Host "✅ [Step 5 — Copy to QA Network Share] DONE"
 ```
 
 ---
 
-## §7 Upload to Dropbox + Get Shareable Link (OPTIONAL)
+## §5 Upload to Dropbox + Get Shareable Link (OPTIONAL)
 
 **Only execute when user explicitly requests `upload_to_dropbox = true`.**
 
@@ -492,7 +481,7 @@ $dropboxToken = $tokenResp.access_token
 **WHY chunked upload:** Single-request uploads fail for files >10MB over corporate VPN (connection forcibly closed). Use Dropbox upload sessions with 2-4MB chunks via `curl.exe --http1.1` for reliability.
 
 ```powershell
-Write-Host "🔄 [Step 7 — Dropbox Upload] IN PROGRESS..."
+Write-Host "🔄 [Step 6 — Dropbox Upload] IN PROGRESS..."
 
 # Step 0: Get fresh access token
 $refreshToken = [System.Environment]::GetEnvironmentVariable("DROPBOX_REFRESH_TOKEN","User")
@@ -501,7 +490,7 @@ $appSecret    = [System.Environment]::GetEnvironmentVariable("DROPBOX_APP_SECRET
 
 if (-not $refreshToken -or -not $appKey -or -not $appSecret) {
     Write-Error "❌ Dropbox env vars not set (DROPBOX_REFRESH_TOKEN, DROPBOX_APP_KEY, DROPBOX_APP_SECRET). Skipping."
-    Write-Host "⏭️ [Step 7 — Dropbox Upload] SKIPPED — no credentials"
+    Write-Host "⏭️ [Step 6 — Dropbox Upload] SKIPPED — no credentials"
     $dropboxLink = $null
 } else {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -613,7 +602,7 @@ if (-not $refreshToken -or -not $appKey -or -not $appSecret) {
 
     # Cleanup temp chunks
     Remove-Item $chunkDir -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "✅ [Step 7 — Dropbox Upload] DONE"
+    Write-Host "✅ [Step 6 — Dropbox Upload] DONE"
 }
 ```
 
@@ -629,14 +618,14 @@ if (-not $refreshToken -or -not $appKey -or -not $appSecret) {
 
 ---
 
-## §8 Change Jira Assignee + Transition to RFT
+## §6 Change Jira Assignee + Transition to RFT
 
 **Execute AFTER Dropbox upload (or after copy to QA if no upload), BEFORE Slack notification.**
 
 Change the Jira ticket assignee to the QA tester and transition the ticket to "Ready For Testing" (RFT).
 
 ```powershell
-Write-Host "🔄 [Step 8 — Jira Assignee + RFT] IN PROGRESS..."
+Write-Host "🔄 [Step 7 — Jira Assignee + RFT] IN PROGRESS..."
 
 $base64Auth = [Convert]::ToBase64String(
     [Text.Encoding]::ASCII.GetBytes("$($env:JIRA_EMAIL):$($env:JIRA_API_TOKEN)")
@@ -685,17 +674,40 @@ if ($rftTransition) {
     Write-Host "  → Ask user which transition to use, or skip."
 }
 
-Write-Host "✅ [Step 8 — Jira Assignee + RFT] DONE"
+Write-Host "✅ [Step 7 — Jira Assignee + RFT] DONE"
 ```
 
 ---
 
-## §9 Slack Notification
+## §7 Slack Notification
 
 **Execute AFTER Jira assignee/RFT change, BEFORE Jira comment.**
 
+**Dual-channel pattern:** Pre-build notification goes to one channel (e.g. `func-wd-installer-creation-updates`), QA notification goes to a different channel (e.g. `func-wd-build-updates`). Use `-QaSlackChannel` for the QA notification channel.
+
+**Jira in QA notification MUST be full URL**, not just the ticket ID:
+```
+Jira: https://webgility.atlassian.net/browse/UD-32888   ✅
+Jira: UD-32888                                          ❌
+```
+
+**QA Slack message format:**
+```
+@here Build Ready for QA Testing
+
+Branch: <branch>
+Build No: <N>
+Jira: https://webgility.atlassian.net/browse/<JiraTicketId>
+
+Installer:
+\\<destPath>\WebgilityInstaller-BuildNo_<N>.exe
+
+QA Assignee: <name>
+Status: Ready For Testing
+```
+
 ```powershell
-Write-Host "🔄 [Step 9 — Slack Notification] IN PROGRESS..."
+Write-Host "🔄 [Step 8 — Slack Notification] IN PROGRESS..."
 
 $slackToken   = $env:SLACK_BOT_TOKEN
 if (-not $slackToken) {
@@ -704,20 +716,16 @@ if (-not $slackToken) {
 $slackChannel = "<USER_PROVIDED_CHANNEL>"   # e.g. "#my-daily-update" — from user input
 
 if (-not $slackToken) {
-# Guard: send QA Slack notification ONCE only
-if ($state.qaSlackSent -eq $true) {
-    Write-Host "  Skip: QA Slack already sent this run — no duplicate"
-} else {
     Write-Error "❌ SLACK_BOT_TOKEN not set. Printing message for manual post:"
 } else {
+    $jiraUrl = if ($jiraTicketId) { "$($env:JIRA_BASE_URL)/browse/$jiraTicketId" } else { "" }
+    $jiraLine = if ($jiraUrl) { "`nJira: $jiraUrl" } else { "" }
+    $dropboxLine = if ($dropboxLink) { "`nDropbox: $dropboxLink" } else { "" }
+
     $slackText = @"
 @QA
 Please find the latest installer Build No $buildNumber from Branch: $branch
-\\192.168.0.95\Kits\Unify\Customization\WebgilityInstaller-BuildNo_$buildNumber.exe
-or \\inwsfs02\UDInstaller\WebgilityInstaller-BuildNo_$buildNumber.exe
-$(if ($dropboxLink) { "Dropbox: $dropboxLink" })
-It's includes :
-$jiraLink
+QA Share: $destinationPath\WebgilityInstaller-BuildNo_$buildNumber.exe$dropboxLine$jiraLine
 "@
 
     $slackBody = @{
@@ -739,14 +747,12 @@ $jiraLink
     }
 }
 
-}  # end $state.qaSlackSent guard
-$state.qaSlackSent = $true; Save-State
-Write-Host "✅ [Step 9 — Slack Notification] DONE"
+Write-Host "✅ [Step 8 — Slack Notification] DONE"
 ```
 
 ---
 
-## §10 Structured QA Testing Jira Comment (LAST STEP)
+## §8 Structured QA Testing Jira Comment (LAST STEP)
 
 **This is the FINAL step in the pipeline. Execute AFTER Slack notification.**
 
@@ -815,13 +821,12 @@ Customization Details:
 - DB Backup: <link from Jira description or Confluence page>
 - QBD Backup: <link>
 - QBD Credentials: <from Jira description>
-- Installer: <QA share path>
-- Alternate: <inwsfs02 path>
+- Installer: <QA share path — only when copy to QA succeeded>
 - Dropbox: <shareable link or N/A>
 - Confluence: <link to CIM page>
 - Test Order: <order number from Jira>
 
-CC: @Hitesh Devashrayee @Arvind Chavan
+CC: @QA @Hitesh Devashrayee
 ```
 
 ### 8.2 — Data Sources (How to Populate Each Section)
@@ -854,20 +859,14 @@ CC: @Hitesh Devashrayee @Arvind Chavan
 
 - **NEVER fabricate** Build No, Testing Env, Customization Node, or credentials — only use values extracted from actual sources.
 - **NEVER include file names or code details** in the QA comment — QA is non-technical. Describe modules/workflows only.
-- **ALWAYS draft in chat first** — user must confirm before posting to Jira.
+- **Post immediately** — do NOT ask for confirmation. Draft in chat only if user explicitly requests it.
 - **Post on Customer Issue** — not the dev Story. Identify via Jira issue type or `issuelinks`.
 - **@mentions** — use Jira account IDs when posting via API (lookup via `lookupJiraAccountId`).
 
 ### 8.5 — PowerShell Fallback (posting)
 
 ```powershell
-Write-Host "🔄 [Step 10 — QA Testing Jira Comment] IN PROGRESS..."
-
-# Guard: post ONCE only — prevents duplicate comments if terminal output was truncated
-# and the command appeared to fail but actually succeeded.
-if ($state.qaCommentPosted -eq $true) {
-    Write-Host "  Skip: QA Jira comment already posted this run — no duplicate"
-} else {
+Write-Host "🔄 [Step 9 — QA Testing Jira Comment] IN PROGRESS..."
 
 $base64Auth = [Convert]::ToBase64String(
     [Text.Encoding]::ASCII.GetBytes("$($env:JIRA_EMAIL):$($env:JIRA_API_TOKEN)")
@@ -886,17 +885,14 @@ $body = @{
     }
 } | ConvertTo-Json -Depth 10
 
-$r = Invoke-RestMethod `
+Invoke-RestMethod `
     -Uri "$($env:JIRA_BASE_URL)/rest/api/3/issue/$jiraTicketId/comment" `
     -Method Post `
     -Headers @{ Authorization = "Basic $base64Auth"; "Content-Type" = "application/json" } `
     -Body $body
 
-Write-Host "  ✅ QA Testing Jira comment posted on $jiraTicketId (id: $($r.id))"
-$state.qaCommentPosted = $true; Save-State
-
-}  # end $state.qaCommentPosted guard
-Write-Host "✅ [Step 10 — QA Testing Jira Comment] DONE"
+Write-Host "  ✅ QA Testing Jira comment posted on $jiraTicketId"
+Write-Host "✅ [Step 9 — QA Testing Jira Comment] DONE"
 ```
 
 ---
@@ -966,3 +962,4 @@ Write-Host "✅ [Step 10 — QA Testing Jira Comment] DONE"
 | UD-32305 | Copy to network share | §4 | To Do → In Progress → Done |
 | UD-32304 | Upload to Dropbox + get link | §5 | To Do → In Progress → Done |
 | UD-32303 | Assignee/RFT + Slack + Jira comment | §6, §7, §8 | To Do → In Progress → Done |
+

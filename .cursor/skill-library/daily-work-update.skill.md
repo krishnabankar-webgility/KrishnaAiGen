@@ -216,7 +216,7 @@ Skip any channel-wide message **not** containing `@here`, `@channel`, `<@U08FTS2
 
 ### C. Bitbucket — code activity (**GitHub excluded from digest**)
 
-The daily digest **does not** list GitHub commits, PRs, or repo changes for **AskAI** or **any** GitHub repository — **only** Bitbucket **`webgility/unify-enterprise`**.
+The daily digest **does not** list GitHub commits, PRs, or repo changes for **KrishnaAiGen** or **any** GitHub repository — **only** Bitbucket **`webgility/unify-enterprise`**.
 
 Bitbucket `unify-enterprise` (Krishna's primary repo for product work). **Bitbucket REST at `api.bitbucket.org` returns 401 for the standard HTTP access token** (verified 2026-04-29) — only the git transport is reliably authenticated. Use git for everything.
 
@@ -554,7 +554,7 @@ Krishna runs this from **Cursor Dashboard → Cloud Agents → New Schedule** (o
 
 | Field | Value |
 |-------|-------|
-| Repository | `krishnabankar-webgility/AskAI` |
+| Repository | `krishnabankar-webgility/KrishnaAiGen` |
 | Branch | `master` |
 | Working directory | repo root (default) |
 
