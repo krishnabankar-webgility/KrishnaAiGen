@@ -1,6 +1,6 @@
 ---
 name: krishnaaigen-skill-evolution
-description: "Use when: the user corrects a behavior, points out a wrong or missing instruction, teaches a way of working, or says 'remember this for next time' - recognize whether it repeats a past pattern, persist the fix into the right skill/agent file or into memory, and say plainly what changed. Also the default close-out after a specialist agent finishes a thread."
+description: "Use when: the user corrects a behavior, points out a wrong or missing instruction, teaches a way of working, or says 'remember this for next time', 'take a note' or 'claude learning' - recognize whether it repeats a past pattern, persist the fix into the right skill/agent file or into memory, and say plainly what changed. Also the default close-out after a specialist agent finishes a thread."
 ---
 
 # KrishnaAiGen — Skill and agent evolution
@@ -9,6 +9,10 @@ When a session reveals **wrong behavior**, **missing steps**, **API quirks**, or
 ("actually do X", "the formula should be…", "no — it's always Y"), that is a signal to update
 something durable, not just this conversation, so the mistake or the re-explanation does not
 happen again.
+
+**"Take a note" = "claude learning" (Krishna, 2026-11-24, UD-34007 Prompt 1).** Both phrases mean the same thing:
+change the related skill(s) or agent(s) so the behaviour sticks, plus a memory note when it is personal or
+cross-cutting. A memory note on its own is not enough.
 
 ## Step 0 — recognize a repeat before doing anything else
 

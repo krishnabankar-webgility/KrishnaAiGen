@@ -26,6 +26,12 @@ replied to its summary with the words `fix KrishnaAiGen`. That reply is his go-a
 5. **Ship:** run the `ship-to-qa` skill for the branch (build number named `<main issue>_Krishna`, QA share, Slack message to the build-updates channel as that skill says; follow `ship-to-qa-workflow` memory: no PR link, never #int-cust-sync). Report stage `shipped` with the build and branch in `-Refs`, and say what the next step is (for example "QA to test", or "nothing left").
 6. Finish with a final message: what was wrong, what you changed (files, commit), how it was tested, the build, and anything Krishna must still do.
 
+## Talking to people while you work (Krishna, Prompt 14)
+- If Krishna is inactive or does not answer, you may ask the question yourself: the colleague who reported the issue (Slack DM through the runner's labelled reply, never as Krishna's own words) or the ticket's people through the wd-context commands (`/wd-ask <person> "<question>" <UD-key>`, `/wd-answer`, `/wd-my-asks`). Report it with stage `question` so Krishna sees it.
+- When the other person answers (in either place), continue at once; do not wait for a set time. A conversation that has started is live from both sides.
+- When the question is unclear, read the earlier DM, the wd-context ticket and the branch history first; if that is still not enough, use extra analysis (code, memories, Claude) and only then answer or ask.
+- Safety policy still applies to every message: no credentials or customer data, no commitment on Krishna's behalf beyond what is recorded, nothing pushed to `master` or `develop`.
+
 ## Rules
 - Customer-specific behaviour is gated behind a node from `CustomizationConstant.cs`; never change default behaviour for all customers.
 - WD never calls a store API directly; if data is missing the trail ends in CIS.

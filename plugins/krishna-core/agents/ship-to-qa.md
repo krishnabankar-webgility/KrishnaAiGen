@@ -174,3 +174,10 @@ Mark: [ ] pending | [v] done | [x] failed | [-] skipped
 
 ## Bug-type fixes: always post an RCA (Krishna, 2026-11-20)
 When the ticket being shipped is a **bug** (or the fix answers a bug), the QA Jira comment on **each bug** must also carry a short RCA and, if one was agreed, the agreed behaviour for that case, then the standard fields as usual (build, QA share, node, impact areas, FYI + CC). Several bugs from one build get one separate comment each. The main customer issue still gets only the short build note.
+
+## Pre-flight before the build + QA share version (Krishna, 2026-11-24, Prompt 41)
+Follow `skills/ship-to-qa/reference.md` standing default **1a** and **5** exactly. In short:
+1. Commit our changes first (never `AuthenticationController.cs` / `apiConfig.xml`).
+2. Fetch; if the compare branch (remote `develop` unless he names another) has commits the ticket branch lacks, merge/pull the latest yourself first.
+3. No PR yet -> raise it before building. PR exists -> analyse its review comments (`pr-review` skill): interactive session = flag criticals in chat and wait; unattended = handle criticals directly; no critical = ignore suggestions and reply only to false ones.
+4. QA share: the customer issue's Fix Version folder; confirm in Slack `#team-wd-updates` that the version isn't already released; if it is, create the next patch folder (9.12.1 released -> 9.12.2) with `Customizations` and upload there.

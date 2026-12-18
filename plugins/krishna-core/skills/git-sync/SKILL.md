@@ -5,7 +5,11 @@ description: "Use when: committing, pushing, merging, or syncing git branches - 
 
 # Skill: Git Branch Sync Automation
 
-## User preference: `master`-first (Krishna)
+## Standing rule (Krishna, 2026-12-01, UD-33595 Prompt 16): KrishnaAiGen file changes live on `Krishna_Dev`, local only
+
+For the **KrishnaAiGen** repo, make **every file change on the `Krishna_Dev` branch only** (check `git branch --show-current` first; do not switch to or edit on `master`/`develop`). Keep the changes **local and uncommitted**: do **not** `git add`, commit, push, merge or pull unless he asks. **He commits and pushes manually.** This replaces the older "master-first" preference below (`git checkout master` / `git push origin master`), which now applies only when he explicitly says to work on master.
+
+## Older preference: `master`-first (superseded by the rule above)
 
 For the **KrishnaAiGen** repo, default **all** day-to-day work to **`master`** unless the user explicitly requests another branch. Before commits: `git checkout master` and `git pull origin master`. Default push: `git push origin master`. Do not create feature branches or merge to `develop` unless asked.
 

@@ -53,6 +53,8 @@ Where: **Claude Code on the web**, in your browser at **claude.ai/code**. It is 
    - Leave **Setup script** empty.
 4. Click **Add environment**.
 
+> **If you used Network secrets instead (Prompt 13):** that is the better hardening. Then the web job must clone and push **without** a token in the URL (`https://bitbucket.org/<workspace>/unify-enterprise.git`), because the proxy adds the `Authorization` header for the allowed host. Whether `git push` works that way is untested: the first harmless test must include "clone, create a branch, push, delete the branch". The Network secrets row showed **None** in the screenshot of the environment; re-open the environment and check that the secret is listed after saving.
+
 > **Important about "secrets":** the **Environment variables** box is *not* a secret store. Anyone who can use that environment can read the values. While the environment stays **personal** (not shared from **Who can use it**) only you can, which is acceptable. Use a Bitbucket token limited to the `unify-enterprise` repository with **write on branches only** (no admin, no pipelines), and never put Jenkins, Slack or Jira tokens there. There is a separate **Network secrets** row (**Add secret**) whose value nobody can read back and which the session never sees, but it only injects an HTTP header for the hosts you list. It could carry `Authorization: Bearer <token>` for `bitbucket.org`; whether `git push` over HTTPS works through that proxy is **untested here**, so it is a hardening step for later, not the first setup.
 
 ### B. Connectors and repos
