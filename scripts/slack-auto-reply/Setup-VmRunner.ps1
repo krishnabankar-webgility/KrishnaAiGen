@@ -131,6 +131,9 @@ switch ($Step) {
     # Claude side: settings, user CLAUDE.md, workspace CLAUDE.md, job settings files, plugins
     $cs = Get-Content "$env:USERPROFILE\.claude\settings.json" -Raw | ConvertFrom-Json
     $cs.PSObject.Properties.Remove('remoteControlAtStartup')
+    # Pre-approve the workspace's project MCP servers so the plain CLI (no VS Code) connects without the trust prompt
+    $mcpNames = @((Get-Content 'C:\WG-Agentic\unify-enterprise\.mcp.json' -Raw | ConvertFrom-Json).mcpServers.PSObject.Properties.Name)
+    $cs | Add-Member -NotePropertyName enabledMcpjsonServers -NotePropertyValue $mcpNames -Force
     On-Vm { param($json) $json | Set-Content "$env:USERPROFILE\.claude\settings.json" -Encoding UTF8 } @(($cs | ConvertTo-Json -Depth 20))
     $vmHome = "C:\Users\$($cred.UserName.Split('\')[-1])"
     Copy-Item "$env:USERPROFILE\.claude\CLAUDE.md" "$vmHome\.claude\CLAUDE.md" -ToSession $s -Force
